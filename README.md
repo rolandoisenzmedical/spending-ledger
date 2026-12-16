@@ -2,7 +2,8 @@
 
 A personal expense tracker in Philippine pesos. Add expenses and refunds by
 hand or import them from a CSV. Compare weekly and monthly spending, set
-category budgets, and select a category to see its transactions.
+category budgets, and search or filter transaction history. Export matching
+transactions to CSV for spreadsheet analysis.
 
 ## Use it on GitHub Pages
 

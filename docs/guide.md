@@ -36,6 +36,17 @@ date,description,amount,category
   Rows with a matching date, amount, and description are unchecked by default.
   Select them if the transactions are genuine repeats.
 
+## Find and export transactions
+
+Search by description or filter by category and date in **Transactions**.
+The date range includes both endpoints. **Clear filters** returns to the
+full history. The list shows 25 entries per page.
+
+**Export CSV** downloads all matching entries across pages. Refunds keep
+their negative amounts. Descriptions that spreadsheet apps may interpret as
+formulas get a leading apostrophe. Use the JSON backup to preserve original
+descriptions, transaction IDs, and budgets when moving to another browser.
+
 ## Read the dashboard
 
 Select **Weekly** or **Monthly**. Weeks start on Monday, and months start on

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { previewCsv } from "./csv";
 import type { Preview } from "./csv";
+import { transactionCsv } from "./transaction-csv";
 import { api, backup, fetchDashboard, localDashboard, readBackup, saveLocalDashboard } from "./data";
 import { bounds, categoryNames, dateKey, inRange, money, parseAmount } from "./model";
 import type { Dashboard, Period, Transaction } from "./model";
@@ -12,6 +13,7 @@ const today = new Date();
 const personal = new URLSearchParams(location.search).get("mode") === "personal";
 const dates = new Intl.DateTimeFormat("en-PH", { month: "short", day: "numeric" });
 const empty = { transactions: [], categories: [] };
+const pageSize = 25;
 
 function Modal({ title, children, close }: { title: string; children: ReactNode; close: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -30,6 +32,10 @@ export function App() {
   const [modal, setModal] = useState<"entry" | "import" | "budget" | null>(null);
   const [editing, setEditing] = useState<Transaction | null>(null);
   const [filter, setFilter] = useState("");
+  const [search, setSearch] = useState("");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const [page, setPage] = useState(1);
   const [preview, setPreview] = useState<Preview[]>([]);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -132,18 +138,43 @@ export function App() {
   const target = categories.reduce((sum, category) => sum + category.target, 0);
   const change = spent - categories.reduce((sum, category) => sum + category.prior, 0);
   const biggestIncrease = [...categories].sort((a, b) => (b.spent - b.prior) - (a.spent - a.prior))[0];
-  const visible = data.transactions.filter((item) => filter ? current.includes(item) && item.category === filter : true)
-    .sort((a, b) => b.date.localeCompare(a.date));
+  const query = search.trim().toLocaleLowerCase();
+  const invalidDates = Boolean(from && to && from > to);
+  const hasFilters = Boolean(filter || query || from || to);
+  const matching = invalidDates ? [] : data.transactions.filter((item) =>
+    (!filter || item.category === filter) &&
+    (!query || item.description.toLocaleLowerCase().includes(query)) &&
+    (!from || item.date >= from) && (!to || item.date <= to),
+  ).sort((a, b) => b.date.localeCompare(a.date) || a.description.localeCompare(b.description) || a.id.localeCompare(b.id));
+  const pageCount = Math.max(1, Math.ceil(matching.length / pageSize));
+  const currentPage = Math.min(page, pageCount);
+  const firstRow = (currentPage - 1) * pageSize;
+  const visible = matching.slice(firstRow, firstRow + pageSize);
   const ready = (backend === false && !storageError) || (backend && dbPeriod === period);
 
-  function downloadBackup() {
-    const file = new Blob([JSON.stringify(backup(data), null, 2)], { type: "application/json" });
-    const url = URL.createObjectURL(file);
+  function download(content: string, type: string, filename: string) {
+    const url = URL.createObjectURL(new Blob([content], { type }));
     const link = document.createElement("a");
     link.href = url;
-    link.download = "spending-ledger-" + dateKey(new Date()) + ".json";
+    link.download = filename;
     link.click();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function clearFilters() {
+    setFilter("");
+    setSearch("");
+    setFrom("");
+    setTo("");
+    setPage(1);
+  }
+
+  function filterBudget(name: string) {
+    const selected = filter === name && from === dateKey(range.start) && to === dateKey(today);
+    setFilter(selected ? "" : name);
+    setFrom(selected ? "" : dateKey(range.start));
+    setTo(selected ? "" : dateKey(today));
+    setPage(1);
   }
 
   async function restoreBackup(file: File) {
@@ -161,7 +192,7 @@ export function App() {
         failure instanceof Error ? failure.message : "The backup could not be restored.");
     }
   }
-  const choosePeriod = (value: Period) => { setError(""); setPeriod(value); setFilter(""); };
+  const choosePeriod = (value: Period) => { setError(""); setPeriod(value); };
   const close = () => { if (!busy) open(null); };
 
   return <main className="shell">
@@ -189,7 +220,7 @@ export function App() {
     {backend === false && personal && <section className="backup-bar" aria-label="Personal ledger backups">
       <p>Records stay in this browser. Download a backup to keep a copy or move to another device.</p>
       <div className="actions">
-        <button disabled={!ready || busy} onClick={downloadBackup}>Download backup</button>
+        <button disabled={!ready || busy} onClick={() => download(JSON.stringify(backup(data), null, 2), "application/json", "spending-ledger-" + dateKey(new Date()) + ".json")}>Download backup</button>
         <label className="restore-button">
           Restore backup
           <input type="file" accept=".json,application/json" onChange={(event) => {
@@ -217,7 +248,8 @@ export function App() {
         <section className="budgets">
           <div className="section-head"><h2>Category budgets</h2><button onClick={() => open("budget")}>Edit budgets</button></div>
           {categories.map((category) => <button className="category" key={category.name}
-            aria-pressed={filter === category.name} onClick={() => setFilter(filter === category.name ? "" : category.name)}>
+            aria-pressed={filter === category.name && from === dateKey(range.start) && to === dateKey(today)}
+            onClick={() => filterBudget(category.name)}>
             <span><b>{category.name}</b><span>{money(category.spent)} <small>/ {money(category.target)}</small></span></span>
             <progress className={category.spent > category.target ? "over" : ""}
               max={Math.max(1, category.target)} value={Math.max(0, category.spent)}
@@ -228,16 +260,53 @@ export function App() {
         </section>
       </div>
       <section className="transactions">
-        <div className="section-head"><div><h2>{filter ? filter + " transactions" : "Transactions"}</h2>
-          <p>{visible.length} {visible.length === 1 ? "entry" : "entries"}{filter ? " this " + period : ""}</p></div>
-          {filter && <button onClick={() => setFilter("")}>Clear filter</button>}</div>
+        <div className="section-head">
+          <div><h2>Transactions</h2>
+            <p role="status">{matching.length} {matching.length === 1 ? "entry" : "entries"}{hasFilters ? " matching" : ""}</p>
+          </div>
+          <div className="actions">
+            {hasFilters && <button onClick={clearFilters}>Clear filters</button>}
+            <button disabled={!matching.length} onClick={() => download(
+              transactionCsv(matching), "text/csv;charset=utf-8", "spending-ledger-" + dateKey(new Date()) + ".csv",
+            )}>Export CSV</button>
+          </div>
+        </div>
+        <div className="transaction-filters" role="group" aria-label="Transaction filters">
+          <label>Search description<input type="search" value={search} onChange={(event) => {
+            setSearch(event.target.value);
+            setPage(1);
+          }} /></label>
+          <label>Category<select value={filter} onChange={(event) => {
+            setFilter(event.target.value);
+            setPage(1);
+          }}>
+            <option value="">All categories</option>
+            {categoryNames.map((name) => <option key={name}>{name}</option>)}
+          </select></label>
+          <label>From<input type="date" value={from} aria-invalid={invalidDates} onChange={(event) => {
+            setFrom(event.target.value);
+            setPage(1);
+          }} /></label>
+          <label>To<input type="date" value={to} aria-invalid={invalidDates} onChange={(event) => {
+            setTo(event.target.value);
+            setPage(1);
+          }} /></label>
+        </div>
+        {invalidDates && <p className="error" role="alert">The end date must be on or after the start date.</p>}
         {visible.length ? <div className="table-wrap"><table>
           <thead><tr><th>Date</th><th>Description</th><th>Category</th><th className="numeric">Amount</th><th><span className="sr-only">Actions</span></th></tr></thead>
           <tbody>{visible.map((item) => <tr key={item.id}><td>{item.date}</td><td>{item.description}</td>
             <td><span className="tag">{item.category}</span></td>
             <td className={"numeric " + (item.amount < 0 ? "refund" : "")}>{money(item.amount)}</td>
             <td><button className="quiet" aria-label={"Edit " + item.description} onClick={() => open("entry", item)}>Edit</button></td></tr>)}</tbody>
-        </table></div> : <p className="empty">{filter ? "No entries in this category for the selected period." : "Add a transaction or import a CSV to start tracking spending."}</p>}
+        </table></div> : !invalidDates && <p className="empty">{hasFilters ? "No transactions match these filters." : "Add a transaction or import a CSV to start tracking spending."}</p>}
+        {pageCount > 1 && <nav className="transaction-pages" aria-label="Transaction pages">
+          <span>{firstRow + 1}–{firstRow + visible.length} of {matching.length}</span>
+          <div className="actions">
+            <button disabled={currentPage === 1} onClick={() => setPage(currentPage - 1)}>Previous</button>
+            <button disabled={currentPage === pageCount} onClick={() => setPage(currentPage + 1)}>Next</button>
+          </div>
+        </nav>}
       </section>
     </> : !storageError && <p role="status">Loading spending data…</p>}
     {modal && <Modal title={modal === "entry" ? editing ? "Edit transaction" : "Add transaction" : modal === "budget" ? "Edit " + period + "ly budgets" : "Import transactions"} close={close}>
