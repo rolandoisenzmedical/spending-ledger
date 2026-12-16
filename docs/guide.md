@@ -53,6 +53,10 @@ Select **Weekly** or **Monthly**. Weeks start on Monday, and months start on
 the first. The previous period is compared through the same elapsed day or,
 for a shorter month, through its final day.
 
+**Spending by category** shows each category’s share of expenses for the
+selected week or month. Refunds are excluded from the donut so it shows
+where money went. Refunds still reduce the dashboard’s net spending.
+
 **Net spending** is expenses minus refunds. **Budget remaining** is the
 selected period's budget minus net spending. Use **Edit budgets** to set
 weekly or monthly limits, and select a category to show only its transactions

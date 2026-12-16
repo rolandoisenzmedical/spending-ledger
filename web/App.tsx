@@ -11,6 +11,7 @@ import { SpendingChart } from "./SpendingChart";
 
 const today = new Date();
 const personal = new URLSearchParams(location.search).get("mode") === "personal";
+const percent = new Intl.NumberFormat("en-PH", { style: "percent", maximumFractionDigits: 1 });
 const dates = new Intl.DateTimeFormat("en-PH", { month: "short", day: "numeric" });
 const empty = { transactions: [], categories: [] };
 const pageSize = 25;
@@ -134,6 +135,11 @@ export function App() {
     spent: backend ? category.spent : total(current.filter((item) => item.category === category.name)),
     prior: backend ? category.prior : total(previous.filter((item) => item.category === category.name)),
   })).sort((a, b) => b.spent - a.spent || a.name.localeCompare(b.name));
+  const grossByCategory = categoryNames.map((name) => ({
+    name,
+    amount: total(current.filter((item) => item.category === name && item.amount > 0)),
+  })).filter((category) => category.amount > 0).sort((a, b) => b.amount - a.amount);
+  const gross = grossByCategory.reduce((sum, category) => sum + category.amount, 0);
   const spent = categories.reduce((sum, category) => sum + category.spent, 0);
   const target = categories.reduce((sum, category) => sum + category.target, 0);
   const change = spent - categories.reduce((sum, category) => sum + category.prior, 0);
@@ -259,6 +265,36 @@ export function App() {
             <p className="insight"><b>{biggestIncrease.name}</b> had the largest increase, up {money(biggestIncrease.spent - biggestIncrease.prior)} from last {period}.</p>}
         </section>
       </div>
+      <section className="spending-breakdown" aria-labelledby="spending-breakdown-title">
+        <div className="section-head"><div>
+          <h2 id="spending-breakdown-title">Spending by category</h2>
+          <p>{period === "week" ? "This week" : "This month"}’s expenses before refunds</p>
+        </div></div>
+        {gross > 0 ? <div className="spending-breakdown-body">
+          <div className="spending-donut">
+            <svg viewBox="0 0 120 120" aria-hidden="true">
+              <g transform="rotate(-90 60 60)">
+              {grossByCategory.map((category, index) => {
+                const share = category.amount / gross * 100;
+                const offset = grossByCategory.slice(0, index).reduce((sum, item) => sum + item.amount, 0) / gross * 100;
+                return <circle key={category.name} className={"spending-color-" + index}
+                  cx="60" cy="60" r="48" pathLength="100" fill="none" strokeWidth="20"
+                  strokeDasharray={share + " " + (100 - share)} strokeDashoffset={-offset} />;
+              })}
+              </g>
+            </svg>
+            <div><strong>{money(gross)}</strong><small>Total expenses</small></div>
+          </div>
+          <ul className="spending-breakdown-legend">
+            {grossByCategory.map((category, index) => <li key={category.name}>
+              <span className={"spending-key spending-color-" + index} aria-hidden="true" />
+              <span>{category.name}</span>
+              <strong>{money(category.amount)}</strong>
+              <span>{percent.format(category.amount / gross)}</span>
+            </li>)}
+          </ul>
+        </div> : <p className="empty">Add an expense in this period to see the category breakdown.</p>}
+      </section>
       <section className="transactions">
         <div className="section-head">
           <div><h2>Transactions</h2>
