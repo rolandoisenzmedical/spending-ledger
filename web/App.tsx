@@ -224,14 +224,15 @@ export function App() {
     for (const a of alerts) {
       const key = a.period + "/" + a.name;
       next.set(key, a.over);
-      if (before && (!before.has(key) || (a.over && !before.get(key)))) {
+      if (before && !before.has(key)) {
         messages.push(a.name + " · " + a.period + " · " + a.message + " (" + money(a.used) + " of " + money(a.limit) + ")");
       }
     }
     lastAlerts.current = next;
-    setPopup(messages.join(" • "));
+    const summary = messages.length > 1 ? `${messages.length} budgets reached their limits. See Budget alerts in Overview.` : messages[0] || "";
+    setPopup(summary);
     if (messages.length && alertsOn) {
-      try { new Notification("Spending Ledger · Budget alert", { body: messages.join("\\n") }); }
+      try { new Notification("Spending Ledger · Budget alert", { body: summary }); }
       catch { setAlertsOn(false); setError("Browser notification failed. Check site permissions."); }
     }
   }, [data, ready, alertsOn, actual]);
@@ -331,7 +332,9 @@ export function App() {
       </div>
     </header>
     <div className="page-head">
-      <div><h1>Spending overview</h1><p>{dates.format(range.start)} – {dates.format(today)}, {today.getFullYear()}</p></div>
+      <div><h1>{view === "Overview" ? "Spending overview" : view}</h1><p>{view === "Transactions"
+        ? invalidDates ? "Invalid date range" : from && to ? `${from} – ${to}` : from ? `From ${from}` : to ? `Through ${to}` : "All transaction dates"
+        : `${dates.format(range.start)} – ${dates.format(today)}, ${today.getFullYear()}`}</p></div>
       <div className="actions">
         <button disabled={!ready || busy} onClick={() => open("import")}>Import CSV</button>
         <button className="primary" disabled={!ready || busy} onClick={() => open("entry")}>＋ Add transaction</button>
@@ -389,7 +392,7 @@ export function App() {
           <p>All accounts · {money(allSpent)} of {money(budget)} for the selected {period}</p></div>
           <button disabled={busy} onClick={() => open("budget")}>Edit budgets</button>
         </div>
-        <progress aria-label="Overall budget used" max={Math.max(1, budget)} value={Math.max(0, allSpent)} />
+        <progress aria-label="Overall budget used" aria-valuetext={`${money(allSpent)} of ${money(budget)}`} max={Math.max(1, budget)} value={Math.max(0, allSpent)} />
         <div className="comparison">
         <div><span>Change vs. last {period} </span><strong className={change > 0 ? "worse" : ""}>{change > 0 ? "+" : ""}{money(change)}</strong><small> Through the same day</small></div></div>
       </section>
@@ -398,9 +401,11 @@ export function App() {
           {supported ? <button onClick={toggleAlerts}>{alertsOn ? "Disable" : "Enable"} browser alerts</button> : <small>In-app alerts only</small>}
         </div>
         {alerts.length === 0 && <p>All current budgets are below their limits.</p>}
+        {alerts.length > 0 && <details><summary>View {alerts.length} active budget {alerts.length === 1 ? "alert" : "alerts"}</summary>
         {alerts.map(a => <div className="limit-row" key={a.period + a.name}>
           <b>{a.name} · This {a.period}</b><span>{money(a.used)} of {money(a.limit)}</span><strong>{a.message}</strong>
         </div>)}
+        </details>}
       </section>
       </>}
       {view === "Reports" && <><div className="dashboard-grid">
@@ -417,7 +422,7 @@ export function App() {
             <span><b>{category.name}</b><span>{money(category.spent)} <small>/ {money(category.target)}</small></span></span>
             <progress className={category.spent > category.target ? "over" : ""}
               max={Math.max(1, category.target)} value={Math.max(0, category.spent)}
-              aria-label={category.name + " budget used"} />
+              aria-label={category.name + " budget used"} aria-valuetext={`${money(category.spent)} of ${money(category.target)}`} />
           </button>)}
           {biggestIncrease && biggestIncrease.spent > biggestIncrease.prior &&
             <p className="insight"><b>{biggestIncrease.name}</b> had the largest increase, up {money(biggestIncrease.spent - biggestIncrease.prior)} from last {period}.</p>}
@@ -479,7 +484,7 @@ export function App() {
         {cycle ? <>
           <p>{dates.format(cycle.start)} – {dates.format(cycle.end)} · All accounts</p>
           <strong>{cycle.message}</strong> · {money(cycle.used)} of {money(cycle.limit)}
-          <progress aria-label="Payday spending" max={cycle.limit} value={Math.max(0, cycle.used)} />
+          <progress aria-label="Payday spending" aria-valuetext={`${money(cycle.used)} of ${money(cycle.limit)}`} max={cycle.limit} value={Math.max(0, cycle.used)} />
           <small>Resets each payday. No rollover.</small>
         </> : <p>Choose two days each month for a fresh spending limit.</p>}
       </section>
@@ -490,7 +495,7 @@ export function App() {
         {goals.map(g => <div key={g.id}>
           <div className="plan-row"><b>{g.name}</b><span>{money(g.saved)} of {money(g.target)} · {g.saved >= g.target ? "Goal reached" : money(g.target - g.saved) + " to go"}</span>
             <button disabled={busy} onClick={() => { setGoalId(g.id); open("goal"); }}>Update</button></div>
-          <progress aria-label={g.name} max={g.target} value={g.saved} />
+          <progress aria-label={g.name} aria-valuetext={`${money(g.saved)} of ${money(g.target)}`} max={g.target} value={g.saved} />
         </div>)}
       </section>
       <section className="finance-panel">
