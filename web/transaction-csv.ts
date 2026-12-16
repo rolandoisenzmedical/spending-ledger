@@ -1,0 +1,21 @@
+import type { Transaction } from "./model";
+
+// Prefix formula-like descriptions before quoting for spreadsheet applications.
+function descriptionCell(description: string) {
+  const safe = /^[\s\uFEFF]*[=+\-@]/u.test(description) || /^[\t\r\n]/u.test(description)
+    ? "'" + description
+    : description;
+  return '"' + safe.replaceAll('"', '""') + '"';
+}
+
+export function transactionCsv(rows: Transaction[]) {
+  return [
+    "date,description,amount,category",
+    ...rows.map((row) => [
+      row.date,
+      descriptionCell(row.description),
+      (row.amount / 100).toFixed(2),
+      row.category,
+    ].join(",")),
+  ].join("\r\n") + "\r\n";
+}
