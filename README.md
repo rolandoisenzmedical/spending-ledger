@@ -1,2 +1,60 @@
-# spending-ledger
-A personal expense tracker with CSV imports and weekly and monthly budgets.
+# Spending Ledger
+
+A personal expense tracker in Philippine pesos. Add expenses and refunds by
+hand or import them from a CSV. Compare weekly and monthly spending, set
+category budgets, and select a category to see its transactions.
+
+## Use it on GitHub Pages
+
+- [Open the personal ledger](https://rolandoisenzmedical.github.io/spending-ledger/?mode=personal) to start with an empty ledger.
+- [Try the sample demo](https://rolandoisenzmedical.github.io/spending-ledger/) with fictional transactions.
+
+The two modes use separate browser storage. Your personal entries and budgets
+stay in the browser profile you used to enter them. Use **Download backup** to
+keep a copy, and **Restore backup** to move your ledger to another browser.
+GitHub hosts the app files. The app makes no request to GitHub to save your
+transactions. Clearing site data removes the browser's saved records.
+
+## Preview from a checkout
+
+From the repository root in a terminal with Node.js 22.12 or newer:
+
+```powershell
+npm ci
+npm run preview
+```
+
+Open the URL printed by Vite. The demo starts with fictional transactions and
+saves changes in your browser. The [portfolio](https://rolandoisenzmedical.github.io/Portfolio/#work) links to the hosted app.
+You can try it without an account, database, or paid service.
+
+## Optional PostgreSQL edition for development
+
+Install Python 3.11 or newer and PostgreSQL. Create an empty local database
+named `spending_ledger` and a database user that owns it. From the repository root in PowerShell:
+
+```powershell
+npm ci
+npm run build
+python -m venv .venv
+.\.venv\Scripts\python -m pip install -r backend/requirements.txt
+$env:EXPENSE_DATABASE_URL = 'postgresql://YOUR_USER:YOUR_PASSWORD@127.0.0.1:5432/spending_ledger'
+.\.venv\Scripts\python -m uvicorn backend.server:app --host 127.0.0.1 --port 8000
+```
+
+Open [localhost on port 8000](http://127.0.0.1:8000/). Replace the placeholders
+with your database credentials and URL-encode reserved characters in the
+password. The backend creates its tables and default budgets at startup. The
+ledger starts empty. This edition is designed for one person on their own
+computer and has no sign-in screen.
+
+## Project map
+
+| Path | Purpose |
+| --- | --- |
+| [web/](web/) | React dashboard, CSV preview, and browser storage |
+| [backend/](backend/) | FastAPI, PostgreSQL schema, and spending query |
+| [demo/](demo/) | Vite output served by the portfolio or the local API |
+| [docs/guide.md](docs/guide.md) | Using the app, CSV format, and how reporting works |
+| [AGENTS.md](AGENTS.md) | Instructions for changing this project |
+| [handoff.md](handoff.md) | Current state and release checklist |

@@ -1,0 +1,316 @@
+import { useEffect, useRef, useState } from "react";
+import type { FormEvent, ReactNode } from "react";
+import { previewCsv } from "./csv";
+import type { Preview } from "./csv";
+import { api, backup, fetchDashboard, localDashboard, readBackup, saveLocalDashboard } from "./data";
+import { bounds, categoryNames, dateKey, inRange, money, parseAmount } from "./model";
+import type { Dashboard, Period, Transaction } from "./model";
+import { seed } from "./sample-data";
+import { SpendingChart } from "./SpendingChart";
+
+const today = new Date();
+const personal = new URLSearchParams(location.search).get("mode") === "personal";
+const dates = new Intl.DateTimeFormat("en-PH", { month: "short", day: "numeric" });
+const empty = { transactions: [], categories: [] };
+
+function Modal({ title, children, close }: { title: string; children: ReactNode; close: () => void }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => { ref.current?.showModal(); }, []);
+  return <dialog ref={ref} aria-labelledby="dialog-title" onCancel={(event) => { event.preventDefault(); close(); }}>
+    <div className="dialog-head"><h2 id="dialog-title">{title}</h2><button type="button" onClick={close}>Close</button></div>
+    {children}
+  </dialog>;
+}
+
+export function App() {
+  const [period, setPeriod] = useState<Period>("month");
+  const [backend, setBackend] = useState<boolean | null>(null);
+  const [data, setData] = useState<Dashboard>(empty);
+  const [dbPeriod, setDbPeriod] = useState<Period | null>(null);
+  const [modal, setModal] = useState<"entry" | "import" | "budget" | null>(null);
+  const [editing, setEditing] = useState<Transaction | null>(null);
+  const [filter, setFilter] = useState("");
+  const [preview, setPreview] = useState<Preview[]>([]);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [storageError, setStorageError] = useState(false);
+
+  useEffect(() => {
+    const onLoopback = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
+    const start = async () => {
+      const result = onLoopback ? await api<{ database: string }>("mode").catch(() => null) : null;
+      if (result?.database === "postgresql") setBackend(true);
+      else {
+        try {
+          setData(localDashboard(today, personal));
+        } catch {
+          if (personal) {
+            setStorageError(true);
+            setError("Spending Ledger could not read this browser’s saved data. You can restore from a backup.");
+          } else {
+            setData(seed(today));
+          }
+        }
+        setBackend(false);
+      }
+    };
+    void start();
+  }, []);
+
+  async function load(next: Period) {
+    const fresh = await fetchDashboard(next, today);
+    setData(fresh);
+    setDbPeriod(next);
+  }
+
+  useEffect(() => {
+    if (!backend) return;
+    let active = true;
+    fetchDashboard(period, today).then((fresh) => {
+      if (active) { setData(fresh); setDbPeriod(period); }
+    }).catch((failure: Error) => { if (active) setError(failure.message); });
+    return () => { active = false; };
+  }, [backend, period]);
+
+  function persist(next: Dashboard) {
+    saveLocalDashboard(next, personal);
+    setData(next);
+  }
+
+  function open(next: typeof modal, item: Transaction | null = null) {
+    setError("");
+    setEditing(item);
+    setPreview([]);
+    setModal(next);
+  }
+
+  async function mutate(action: () => Promise<void>, success: string) {
+    setBusy(true);
+    setError("");
+    try {
+      await action();
+      setModal(null);
+      setNotice(success);
+      if (backend) await load(period);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "The changes could not be saved.");
+    } finally { setBusy(false); }
+  }
+
+  function saveEntry(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const fields = new FormData(event.currentTarget);
+    const description = String(fields.get("description")).trim();
+    const amount = parseAmount(String(fields.get("amount")));
+    if (!description || !Number.isFinite(amount) || amount < 0) {
+      setError("Enter a description and a positive amount with up to two decimal places.");
+      return;
+    }
+    const item = { id: editing?.id ?? crypto.randomUUID(), description,
+      date: String(fields.get("date")), category: String(fields.get("category")),
+      amount: fields.get("type") === "refund" ? -amount : amount };
+    void mutate(async () => {
+      if (backend) {
+        if (editing) await api("transactions/" + item.id, "PUT", item);
+        else await api("transactions", "POST", [item]);
+      } else persist({ ...data, transactions: [...data.transactions.filter((row) => row.id !== item.id), item] });
+    }, editing ? "Transaction updated." : "Transaction added.");
+  }
+
+  const range = bounds(period, today);
+  const current = data.transactions.filter((item) => inRange(item.date, range.start, today));
+  const previous = data.transactions.filter((item) => inRange(item.date, range.previous, range.previousEnd));
+  const total = (items: Transaction[]) => items.reduce((sum, item) => sum + item.amount, 0);
+  const categories = data.categories.map((category) => ({
+    ...category,
+    target: period === "week" ? category.weekly_budget : category.monthly_budget,
+    spent: backend ? category.spent : total(current.filter((item) => item.category === category.name)),
+    prior: backend ? category.prior : total(previous.filter((item) => item.category === category.name)),
+  })).sort((a, b) => b.spent - a.spent || a.name.localeCompare(b.name));
+  const spent = categories.reduce((sum, category) => sum + category.spent, 0);
+  const target = categories.reduce((sum, category) => sum + category.target, 0);
+  const change = spent - categories.reduce((sum, category) => sum + category.prior, 0);
+  const biggestIncrease = [...categories].sort((a, b) => (b.spent - b.prior) - (a.spent - a.prior))[0];
+  const visible = data.transactions.filter((item) => filter ? current.includes(item) && item.category === filter : true)
+    .sort((a, b) => b.date.localeCompare(a.date));
+  const ready = (backend === false && !storageError) || (backend && dbPeriod === period);
+
+  function downloadBackup() {
+    const file = new Blob([JSON.stringify(backup(data), null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(file);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "spending-ledger-" + dateKey(new Date()) + ".json";
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  async function restoreBackup(file: File) {
+    setError("");
+    setNotice("");
+    try {
+      if (file.size > 20 * 1024 * 1024) throw new Error("Choose a backup file under 20 MB.");
+      const restored = readBackup(await file.text());
+      if (!window.confirm("Replace this browser’s personal ledger and budgets with the backup?")) return;
+      persist(restored);
+      setStorageError(false);
+      setNotice("Personal ledger restored.");
+    } catch (failure) {
+      setError(failure instanceof SyntaxError ? "This file is not a valid JSON backup." :
+        failure instanceof Error ? failure.message : "The backup could not be restored.");
+    }
+  }
+  const choosePeriod = (value: Period) => { setError(""); setPeriod(value); setFilter(""); };
+  const close = () => { if (!busy) open(null); };
+
+  return <main className="shell">
+    <header className="mast">
+      <div className="brand"><span className="brand-icon" aria-hidden="true">₱</span><span>Spending Ledger</span></div>
+      <div className="mode">
+        <span>{backend === null ? "Connecting" : backend ? "Local database" : personal ? "Personal · browser storage" : "Demo · sample data"}</span>
+        {backend === false && <a href={personal ? "?" : "?mode=personal"}>{personal ? "Sample demo" : "Open personal ledger"}</a>}
+      </div>
+    </header>
+    <div className="page-head">
+      <div><h1>Spending overview</h1><p>{dates.format(range.start)} – {dates.format(today)}, {today.getFullYear()}</p></div>
+      <div className="actions">
+        <button disabled={!ready || busy} onClick={() => open("import")}>Import CSV</button>
+        <button className="primary" disabled={!ready || busy} onClick={() => open("entry")}>＋ Add transaction</button>
+      </div>
+    </div>
+    <div className="toolbar">
+      <div className="segmented" aria-label="Reporting period">
+        <button aria-pressed={period === "week"} disabled={busy} onClick={() => choosePeriod("week")}>Weekly</button>
+        <button aria-pressed={period === "month"} disabled={busy} onClick={() => choosePeriod("month")}>Monthly</button>
+      </div>
+      <span>Philippine peso (PHP)</span>
+    </div>
+    {backend === false && personal && <section className="backup-bar" aria-label="Personal ledger backups">
+      <p>Records stay in this browser. Download a backup to keep a copy or move to another device.</p>
+      <div className="actions">
+        <button disabled={!ready || busy} onClick={downloadBackup}>Download backup</button>
+        <label className="restore-button">
+          Restore backup
+          <input type="file" accept=".json,application/json" onChange={(event) => {
+            const file = event.currentTarget.files?.[0];
+            event.currentTarget.value = "";
+            if (file) void restoreBackup(file);
+          }} />
+        </label>
+      </div>
+    </section>}
+    {!modal && error && <p className="error" role="alert">{error} {backend && <button onClick={() => void mutate(async () => {}, "Dashboard refreshed.")}>Retry</button>}</p>}
+    <div className="notice" role="status">{notice}</div>
+    {ready ? <>
+      <section className="metrics" aria-label="Spending totals">
+        <div><span>Net spending</span><strong>{money(spent)}</strong><small>Expenses minus refunds</small></div>
+        <div><span>{target - spent < 0 ? "Over budget" : "Budget remaining"}</span><strong>{money(Math.abs(target - spent))}</strong><small>Of {money(target)} budgeted</small></div>
+        <div><span>Change vs. last {period}</span><strong className={change > 0 ? "worse" : ""}>{change > 0 ? "+" : ""}{money(change)}</strong><small>Through the same day</small></div>
+      </section>
+      <div className="dashboard-grid">
+        <section className="trend">
+          <div className="section-head"><div><h2>Spending trend</h2><p>Running total through the period</p></div></div>
+          <SpendingChart rows={current} prior={previous} period={period} today={today} />
+          <div className="legend"><span>Current {period}</span><span>Previous {period}</span></div>
+        </section>
+        <section className="budgets">
+          <div className="section-head"><h2>Category budgets</h2><button onClick={() => open("budget")}>Edit budgets</button></div>
+          {categories.map((category) => <button className="category" key={category.name}
+            aria-pressed={filter === category.name} onClick={() => setFilter(filter === category.name ? "" : category.name)}>
+            <span><b>{category.name}</b><span>{money(category.spent)} <small>/ {money(category.target)}</small></span></span>
+            <progress className={category.spent > category.target ? "over" : ""}
+              max={Math.max(1, category.target)} value={Math.max(0, category.spent)}
+              aria-label={category.name + " budget used"} />
+          </button>)}
+          {biggestIncrease && biggestIncrease.spent > biggestIncrease.prior &&
+            <p className="insight"><b>{biggestIncrease.name}</b> had the largest increase, up {money(biggestIncrease.spent - biggestIncrease.prior)} from last {period}.</p>}
+        </section>
+      </div>
+      <section className="transactions">
+        <div className="section-head"><div><h2>{filter ? filter + " transactions" : "Transactions"}</h2>
+          <p>{visible.length} {visible.length === 1 ? "entry" : "entries"}{filter ? " this " + period : ""}</p></div>
+          {filter && <button onClick={() => setFilter("")}>Clear filter</button>}</div>
+        {visible.length ? <div className="table-wrap"><table>
+          <thead><tr><th>Date</th><th>Description</th><th>Category</th><th className="numeric">Amount</th><th><span className="sr-only">Actions</span></th></tr></thead>
+          <tbody>{visible.map((item) => <tr key={item.id}><td>{item.date}</td><td>{item.description}</td>
+            <td><span className="tag">{item.category}</span></td>
+            <td className={"numeric " + (item.amount < 0 ? "refund" : "")}>{money(item.amount)}</td>
+            <td><button className="quiet" aria-label={"Edit " + item.description} onClick={() => open("entry", item)}>Edit</button></td></tr>)}</tbody>
+        </table></div> : <p className="empty">{filter ? "No entries in this category for the selected period." : "Add a transaction or import a CSV to start tracking spending."}</p>}
+      </section>
+    </> : !storageError && <p role="status">Loading spending data…</p>}
+    {modal && <Modal title={modal === "entry" ? editing ? "Edit transaction" : "Add transaction" : modal === "budget" ? "Edit " + period + "ly budgets" : "Import transactions"} close={close}>
+      {error && <p className="error" role="alert">{error}</p>}
+      {modal === "entry" && <form onSubmit={saveEntry}>
+        <label>Description<input name="description" required maxLength={120} defaultValue={editing?.description} /></label>
+        <div className="form-grid">
+          <label>Date<input name="date" type="date" required min="1900-01-01" max="9999-12-31" defaultValue={editing?.date ?? dateKey(today)} /></label>
+          <label>Amount (PHP)<input name="amount" type="number" required min=".01" max="1000000" step=".01" defaultValue={editing ? Math.abs(editing.amount) / 100 : undefined} /></label>
+          <label>Category<select name="category" defaultValue={editing?.category}>{categoryNames.map((name) => <option key={name}>{name}</option>)}</select></label>
+          <label>Type<select name="type" defaultValue={editing && editing.amount < 0 ? "refund" : "expense"}><option value="expense">Expense</option><option value="refund">Refund</option></select></label>
+        </div>
+        <div className="form-actions">
+          {editing && <button type="button" className="danger" disabled={busy} onClick={() => {
+            if (!confirm("Delete this transaction?")) return;
+            void mutate(async () => {
+              if (backend) await api("transactions/" + editing.id, "DELETE");
+              else persist({ ...data, transactions: data.transactions.filter((item) => item.id !== editing.id) });
+            }, "Transaction deleted.");
+          }}>Delete</button>}
+          <button className="primary" disabled={busy}>Save transaction</button>
+        </div>
+      </form>}
+      {modal === "budget" && <form onSubmit={(event) => {
+        event.preventDefault();
+        const fields = new FormData(event.currentTarget);
+        const candidate = data.categories.map((category) => ({ ...category,
+          [period === "week" ? "weekly_budget" : "monthly_budget"]: Math.round(Number(fields.get(category.name)) * 100),
+        }));
+        void mutate(async () => {
+          if (backend) {
+            const payload = Object.fromEntries(candidate.map((category) => [category.name,
+              period === "week" ? category.weekly_budget : category.monthly_budget]));
+            await api("budgets/" + period, "PUT", payload);
+          } else persist({ ...data, categories: candidate });
+        }, "Budgets updated.");
+      }}>
+        {categories.map((category) => <label key={category.name}>{category.name}<input name={category.name} type="number"
+          required min="0" max="1000000" step=".01" defaultValue={category.target / 100} /></label>)}
+        <div className="form-actions"><button className="primary" disabled={busy}>Save budgets</button></div>
+      </form>}
+      {modal === "import" && <div>
+        <p>Use columns named <code>date,description,amount</code> and optionally <code>category</code>. Use YYYY-MM-DD dates and negative amounts for refunds.</p>
+        <a download="sample-expenses.csv" href={"data:text/csv;charset=utf-8," + encodeURIComponent(
+          "date,description,amount,category\r\n" + dateKey(today) + ",Lunch,195.00,Food\r\n" + dateKey(today) + ",Store refund,-59.00,Shopping\r\n")}>Download sample CSV</a>
+        <label>CSV file<input type="file" accept=".csv,text/csv" disabled={busy} onChange={async (event) => {
+          const file = event.target.files?.[0];
+          setError(""); setPreview([]);
+          if (!file) return;
+          try {
+            if (file.size > 1024 * 1024) throw new Error("Choose a CSV under 1 MB.");
+            setPreview(previewCsv(await file.text(), data.transactions));
+          } catch (failure) { setError((failure as Error).message); }
+        }} /></label>
+        {preview.length > 0 && <>
+          <p>{preview.filter((row) => row.selected).length} of {preview.length} rows selected</p>
+          <div className="preview">{preview.map((row) => <label key={row.line} className="preview-row">
+            <input type="checkbox" checked={row.selected} disabled={!row.item || busy} onChange={(event) => {
+              const checked = event.target.checked;
+              setPreview((rows) => rows.map((item) => item.line === row.line ? { ...item, selected: checked } : item));
+            }} />
+            <span>{row.item ? row.item.description + " · " + money(row.item.amount) : "Line " + row.line}
+              {row.warning && <small>{row.warning}</small>}</span>
+          </label>)}</div>
+          <div className="form-actions"><button className="primary" disabled={busy || !preview.some((row) => row.selected)} onClick={() => {
+            const entries = preview.flatMap((row) => row.selected && row.item ? [row.item] : []);
+            void mutate(async () => {
+              if (backend) await api("transactions", "POST", entries);
+              else persist({ ...data, transactions: [...data.transactions, ...entries] });
+            }, entries.length + (entries.length === 1 ? " transaction imported." : " transactions imported."));
+          }}>Import selected</button></div>
+        </>}
+      </div>}
+    </Modal>}
+  </main>;
+}

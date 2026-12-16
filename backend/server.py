@@ -1,0 +1,144 @@
+import os
+from contextlib import asynccontextmanager
+from datetime import date, timedelta
+from pathlib import Path
+from uuid import UUID
+
+from fastapi import FastAPI, HTTPException
+from fastapi.staticfiles import StaticFiles
+import psycopg
+from psycopg.rows import dict_row
+from pydantic import BaseModel, Field, StrictInt, field_validator
+
+BACKEND_DIR = Path(__file__).resolve().parent
+DEMO_DIR = BACKEND_DIR.parent / "demo"
+PERIODS = {"week", "month"}
+CATEGORIES = ["Food", "Transport", "Bills", "Shopping", "Other"]
+SUMMARY_SQL = (BACKEND_DIR / "summary.sql").read_text(encoding="utf-8")
+
+
+def connect():
+    return psycopg.connect(os.environ["EXPENSE_DATABASE_URL"], row_factory=dict_row)
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    with connect() as db:
+        db.execute((BACKEND_DIR / "schema.sql").read_text(encoding="utf-8"))
+    yield
+
+
+app = FastAPI(lifespan=lifespan)
+
+
+class Transaction(BaseModel):
+    id: UUID
+    date: date
+    description: str = Field(min_length=1, max_length=120)
+    amount: int = Field(ge=-100000000, le=100000000, strict=True)
+    category: str
+
+    @field_validator("description", mode="before")
+    @classmethod
+    def trim(cls, value):
+        return value.strip() if isinstance(value, str) else value
+
+    @field_validator("amount")
+    @classmethod
+    def nonzero(cls, value):
+        if value == 0:
+            raise ValueError("Enter a nonzero amount.")
+        return value
+
+    @field_validator("category")
+    @classmethod
+    def known_category(cls, value):
+        if value not in CATEGORIES:
+            raise ValueError("Choose a category from the list.")
+        return value
+
+
+def reporting_dates(period: str, today: date) -> dict[str, date]:
+    if period == "week":
+        start = today - timedelta(days=today.weekday())
+        previous = start - timedelta(days=7)
+    else:
+        start = today.replace(day=1)
+        previous = (start - timedelta(days=1)).replace(day=1)
+    previous_end = min(previous + (today - start), start - timedelta(days=1))
+    return dict(start=start, end=today, previous=previous, previous_end=previous_end)
+
+
+@app.get("/api/dashboard")
+def dashboard(as_of: date, period: str):
+    if period not in PERIODS or as_of.year < 1900:
+        raise HTTPException(422, "Choose a valid week or month.")
+    bounds = reporting_dates(period, as_of)
+    with connect() as db:
+        db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        categories = db.execute(SUMMARY_SQL, bounds).fetchall()
+        transactions = db.execute(
+            "SELECT * FROM transactions ORDER BY date DESC, description, id"
+        ).fetchall()
+    return {"categories": categories, "transactions": transactions}
+
+
+@app.post("/api/transactions")
+def add_transactions(transactions: list[Transaction]):
+    if len(transactions) > 1000:
+        raise HTTPException(422, "Import up to 1,000 transactions at a time.")
+    with connect() as db, db.cursor() as cursor:
+        cursor.executemany(
+            """INSERT INTO transactions (id, date, description, amount, category)
+               VALUES (%(id)s, %(date)s, %(description)s, %(amount)s, %(category)s)
+               ON CONFLICT (id) DO NOTHING""",
+            [row.model_dump() for row in transactions],
+        )
+        inserted = cursor.rowcount
+    return {"inserted": inserted}
+
+
+@app.put("/api/transactions/{transaction_id}")
+def update_transaction(transaction_id: UUID, item: Transaction):
+    if transaction_id != item.id:
+        raise HTTPException(422, "Transaction IDs must match.")
+    with connect() as db:
+        result = db.execute(
+            """UPDATE transactions SET date = %(date)s, description = %(description)s,
+               amount = %(amount)s, category = %(category)s WHERE id = %(id)s""",
+            item.model_dump(),
+        )
+        if not result.rowcount:
+            raise HTTPException(404, "Transaction not found.")
+    return {"updated": True}
+
+
+@app.delete("/api/transactions/{transaction_id}")
+def delete_transaction(transaction_id: UUID):
+    with connect() as db:
+        db.execute("DELETE FROM transactions WHERE id = %s", (transaction_id,))
+    return {"deleted": True}
+
+
+@app.put("/api/budgets/{period}")
+def update_budgets(period: str, amounts: dict[str, StrictInt]):
+    if period not in PERIODS or set(amounts) != set(CATEGORIES):
+        raise HTTPException(422, "Choose a valid period and category.")
+    if any(not 0 <= amount <= 100000000 for amount in amounts.values()):
+        raise HTTPException(422, "Enter budgets between zero and one million pesos.")
+    query = {
+        "week": "UPDATE categories SET weekly_budget = %s WHERE name = %s",
+        "month": "UPDATE categories SET monthly_budget = %s WHERE name = %s",
+    }
+    with connect() as db, db.cursor() as cursor:
+        cursor.executemany(query[period], [(amount, category) for category, amount in amounts.items()])
+    return {"updated": True}
+
+
+@app.get("/api/mode")
+def mode():
+    return {"database": "postgresql"}
+
+
+if DEMO_DIR.is_dir():
+    app.mount("/", StaticFiles(directory=DEMO_DIR, html=True), name="app")
