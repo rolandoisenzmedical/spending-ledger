@@ -1,4 +1,4 @@
-import { categoryNames, parseAmount, validDate } from "./model";
+import { accounts, categoryNames, parseAmount, validDate } from "./model";
 import type { Transaction } from "./model";
 
 export type Preview = { line: number; item?: Transaction; warning?: string; selected: boolean };
@@ -47,7 +47,7 @@ function csvRows(source: string) {
 }
 
 function fingerprint(item: Transaction) {
-  return JSON.stringify([item.date, item.description.toLowerCase(), item.amount]);
+  return JSON.stringify([item.date, item.description.toLowerCase(), item.amount, !!item.income, item.account ?? "Unassigned"]);
 }
 
 function rowError(date: string, description: string, amount: number) {
@@ -76,7 +76,12 @@ export function previewCsv(source: string, existing: Transaction[]): Preview[] {
       ? "Column count does not match the header."
       : rowError(date, description, amount);
     if (invalid) return { line, warning: invalid, selected: false };
-    const item = { id: crypto.randomUUID(), date, description, amount, category };
+    const account = accounts.find((name) => name.toLowerCase() === (read("account") || "Unassigned").toLowerCase());
+    const type = read("type").toLowerCase() || (amount < 0 ? "refund" : "expense");
+    if (!account || !["income", "refund", "expense"].includes(type) || (amount < 0) !== (type === "refund")) {
+      return { line, warning: "Check account, type and amount sign.", selected: false };
+    }
+    const item = { id: crypto.randomUUID(), date, description, amount, category, account, income: type === "income" };
     const key = fingerprint(item);
     const duplicate = seen.has(key);
     seen.add(key);

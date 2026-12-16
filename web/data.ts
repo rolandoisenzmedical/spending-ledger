@@ -1,4 +1,4 @@
-import { categoryNames, dateKey, validDate } from "./model";
+import { accounts, readSettings, categoryNames, dateKey, validDate } from "./model";
 import type { Dashboard, Period, Transaction } from "./model";
 import { emptyLedger, seed } from "./sample-data";
 
@@ -27,7 +27,7 @@ export function saveLocalDashboard(data: Dashboard, personal: boolean) {
 }
 
 export function backup(data: Dashboard) {
-  return { version: 1, transactions: data.transactions, categories: data.categories };
+  return { version: 2, settings: data.settings, transactions: data.transactions, categories: data.categories };
 }
 
 function validAmount(amount: unknown): amount is number {
@@ -36,11 +36,12 @@ function validAmount(amount: unknown): amount is number {
 
 export function readBackup(text: string): Dashboard {
   const data = JSON.parse(text);
-  if (data?.version !== 1 || !Array.isArray(data.transactions) || !Array.isArray(data.categories)) {
+  if (![1, 2].includes(data?.version) || !Array.isArray(data.transactions) || !Array.isArray(data.categories)) {
     throw new Error("Choose a Spending Ledger backup file.");
   }
 
   const ids = new Set<string>();
+  const occurrences = new Set<string>();
   const transactions = data.transactions.map((item: Partial<Transaction> | null) => {
     if (typeof item?.id !== "string" || !item.id || ids.has(item.id)
       || typeof item.date !== "string" || !validDate(item.date)
@@ -50,7 +51,13 @@ export function readBackup(text: string): Dashboard {
     }
     ids.add(item.id);
     const { id, date, description, amount, category } = item;
-    return { id, date, description, amount, category };
+    const { income = false, account = "Unassigned", occurrence } = item;
+    if (typeof income !== "boolean" || (income && amount < 0) || !accounts.includes(account)
+      || (occurrence != null && (typeof occurrence !== "string" || !occurrence || occurrences.has(occurrence)))) {
+      throw new Error("Invalid account, income or duplicate bill payment.");
+    }
+    if (occurrence) occurrences.add(occurrence);
+    return { id, date, description, amount, category, account, income, occurrence };
   });
 
   const categories = categoryNames.map((name) => {
@@ -62,7 +69,7 @@ export function readBackup(text: string): Dashboard {
     }
     return { name, weekly_budget: budget.weekly_budget, monthly_budget: budget.monthly_budget, spent: 0, prior: 0 };
   });
-  return { transactions, categories };
+  return { transactions, categories, settings: readSettings(data.settings) };
 }
 
 export function fetchDashboard(period: Period, today: Date) {

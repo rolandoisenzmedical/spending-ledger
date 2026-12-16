@@ -1,4 +1,4 @@
-import { addDays, categoryNames, dateKey } from "./model";
+import { accounts, addDays, categoryNames, dateKey } from "./model";
 import type { Dashboard, Transaction } from "./model";
 
 export function seed(today: Date): Dashboard {
@@ -14,9 +14,15 @@ export function seed(today: Date): Dashboard {
   for (let day = 0; day < 64; day++) {
     if (day % 5 === 4) continue;
     const [description, amount, category] = entries[day % entries.length];
-    transactions.push({ id: "sample-" + day, date: dateKey(addDays(today, -day)), description, amount, category });
+    transactions.push({ id: "sample-" + day, date: dateKey(addDays(today, -day)), description, amount, category, account: accounts[day % 3] });
   }
-  return { ...emptyLedger(), transactions };
+  for (let offset = 0; offset < 2; offset++) {
+    transactions.push({ id: "salary-" + offset, description: "Salary", category: "Other", income: true,
+      date: dateKey(new Date(today.getFullYear(), today.getMonth() - offset, 1)), amount: 3200000, account: "Bank" });
+  }
+  return { ...emptyLedger(), transactions, settings: { limits: {}, bills: [
+    { id: "sample-rent", description: "Rent", account: "Bank", day: 20, amount: 850000, start: dateKey(today).slice(0, 7) },
+  ] } };
 }
 
 export function emptyLedger(): Dashboard {

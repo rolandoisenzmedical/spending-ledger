@@ -4,12 +4,13 @@ import { previewCsv } from "./csv";
 import type { Preview } from "./csv";
 import { transactionCsv } from "./transaction-csv";
 import { api, backup, fetchDashboard, localDashboard, readBackup, saveLocalDashboard } from "./data";
-import { bounds, categoryNames, dateKey, inRange, money, parseAmount } from "./model";
-import type { Dashboard, Period, Transaction } from "./model";
+import { accounts, readSettings, bounds, categoryNames, dateKey, inRange, money, parseAmount } from "./model";
+import type { Bill, Settings, Dashboard, Period, Transaction } from "./model";
 import { seed } from "./sample-data";
 import { SpendingChart } from "./SpendingChart";
 
-const today = new Date();
+const actual = new Date();
+const thisMonth = dateKey(actual).slice(0, 7);
 const personal = new URLSearchParams(location.search).get("mode") === "personal";
 const percent = new Intl.NumberFormat("en-PH", { style: "percent", maximumFractionDigits: 1 });
 const dates = new Intl.DateTimeFormat("en-PH", { month: "short", day: "numeric" });
@@ -27,10 +28,15 @@ function Modal({ title, children, close }: { title: string; children: ReactNode;
 
 export function App() {
   const [period, setPeriod] = useState<Period>("month");
+  const [month, setMonth] = useState(thisMonth);
+  const [wallet, setWallet] = useState("");
+  const [incomeEntry, setIncomeEntry] = useState(false);
+  const end = new Date(Number(month.slice(0, 4)), Number(month.slice(5)), 0);
+  const today = month === thisMonth ? actual : end;
   const [backend, setBackend] = useState<boolean | null>(null);
   const [data, setData] = useState<Dashboard>(empty);
   const [dbPeriod, setDbPeriod] = useState<Period | null>(null);
-  const [modal, setModal] = useState<"entry" | "import" | "budget" | null>(null);
+  const [modal, setModal] = useState<"entry" | "bill" | "import" | "budget" | null>(null);
   const [editing, setEditing] = useState<Transaction | null>(null);
   const [filter, setFilter] = useState("");
   const [search, setSearch] = useState("");
@@ -50,13 +56,13 @@ export function App() {
       if (result?.database === "postgresql") setBackend(true);
       else {
         try {
-          setData(localDashboard(today, personal));
+          setData(localDashboard(actual, personal));
         } catch {
           if (personal) {
             setStorageError(true);
             setError("Spending Ledger could not read this browser’s saved data. You can restore from a backup.");
           } else {
-            setData(seed(today));
+            setData(seed(actual));
           }
         }
         setBackend(false);
@@ -78,7 +84,7 @@ export function App() {
       if (active) { setData(fresh); setDbPeriod(period); }
     }).catch((failure: Error) => { if (active) setError(failure.message); });
     return () => { active = false; };
-  }, [backend, period]);
+  }, [backend, period, month]);
 
   function persist(next: Dashboard) {
     saveLocalDashboard(next, personal);
@@ -88,6 +94,7 @@ export function App() {
   function open(next: typeof modal, item: Transaction | null = null) {
     setError("");
     setEditing(item);
+    setIncomeEntry(Boolean(item?.income));
     setPreview([]);
     setModal(next);
   }
@@ -115,7 +122,8 @@ export function App() {
       return;
     }
     const item = { id: editing?.id ?? crypto.randomUUID(), description,
-      date: String(fields.get("date")), category: String(fields.get("category")),
+      account: String(fields.get("account")), income: incomeEntry, occurrence: editing?.occurrence,
+      date: String(fields.get("date")), category: incomeEntry ? "Other" : editing?.occurrence ? "Bills" : String(fields.get("category")),
       amount: fields.get("type") === "refund" ? -amount : amount };
     void mutate(async () => {
       if (backend) {
@@ -126,14 +134,17 @@ export function App() {
   }
 
   const range = bounds(period, today);
-  const current = data.transactions.filter((item) => inRange(item.date, range.start, today));
-  const previous = data.transactions.filter((item) => inRange(item.date, range.previous, range.previousEnd));
+  const settings = readSettings(data.settings);
+  const scoped = data.transactions.filter((row) => !wallet || (row.account ?? "Unassigned") === wallet);
+  const expenses = scoped.filter((row) => !row.income);
+  const current = expenses.filter((item) => inRange(item.date, range.start, today));
+  const previous = expenses.filter((item) => inRange(item.date, range.previous, range.previousEnd));
   const total = (items: Transaction[]) => items.reduce((sum, item) => sum + item.amount, 0);
   const categories = data.categories.map((category) => ({
     ...category,
     target: period === "week" ? category.weekly_budget : category.monthly_budget,
-    spent: backend ? category.spent : total(current.filter((item) => item.category === category.name)),
-    prior: backend ? category.prior : total(previous.filter((item) => item.category === category.name)),
+    spent: backend && !wallet ? category.spent : total(current.filter((item) => item.category === category.name)),
+    prior: backend && !wallet ? category.prior : total(previous.filter((item) => item.category === category.name)),
   })).sort((a, b) => b.spent - a.spent || a.name.localeCompare(b.name));
   const grossByCategory = categoryNames.map((name) => ({
     name,
@@ -147,8 +158,8 @@ export function App() {
   const query = search.trim().toLocaleLowerCase();
   const invalidDates = Boolean(from && to && from > to);
   const hasFilters = Boolean(filter || query || from || to);
-  const matching = invalidDates ? [] : data.transactions.filter((item) =>
-    (!filter || item.category === filter) &&
+  const matching = invalidDates ? [] : scoped.filter((item) =>
+    (!filter || (item.income ? "Income" : item.category) === filter) &&
     (!query || item.description.toLocaleLowerCase().includes(query)) &&
     (!from || item.date >= from) && (!to || item.date <= to),
   ).sort((a, b) => b.date.localeCompare(a.date) || a.description.localeCompare(b.description) || a.id.localeCompare(b.id));
@@ -156,7 +167,46 @@ export function App() {
   const currentPage = Math.min(page, pageCount);
   const firstRow = (currentPage - 1) * pageSize;
   const visible = matching.slice(firstRow, firstRow + pageSize);
+  const income = total(scoped.filter((row) => row.income && inRange(row.date, range.start, today)));
+  const allSpent = total(data.transactions.filter((row) => !row.income && inRange(row.date, range.start, today)));
+  const budget = period === "month" ? settings.limits[month] ?? target : target;
+  const remaining = budget - allSpent;
   const ready = (backend === false && !storageError) || (backend && dbPeriod === period);
+
+  function saveSettings(next: Settings, message: string) {
+    void mutate(async () => {
+      if (backend) await api("settings", "PUT", next);
+      else persist({ ...data, settings: next });
+    }, message);
+  }
+
+  function addBill(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const fields = new FormData(event.currentTarget);
+    const bill = {
+      id: crypto.randomUUID(), start: month, description: String(fields.get("description")).trim(),
+      amount: parseAmount(String(fields.get("amount"))), day: Number(fields.get("day")),
+      account: String(fields.get("account")),
+    };
+    if (!bill.description || !(bill.amount > 0)) return setError("Enter a bill name and positive amount.");
+    saveSettings({ ...settings, bills: [...settings.bills, bill] }, "Monthly bill added.");
+  }
+
+  function togglePayment(bill: Bill, due: string, payment?: Transaction) {
+    if (payment && !confirm("Remove this payment from transactions and mark the bill unpaid?")) return;
+    void mutate(async () => {
+      if (payment) {
+        if (backend) await api("transactions/" + payment.id, "DELETE");
+        else persist({ ...data, transactions: data.transactions.filter((item) => item.id !== payment.id) });
+        return;
+      }
+      const item = { id: crypto.randomUUID(), category: "Bills", description: bill.description,
+        date: due > dateKey(actual) ? dateKey(actual) : due, amount: bill.amount,
+        account: bill.account, occurrence: bill.id + ":" + month };
+      if (backend) await api("transactions", "POST", [item]);
+      else persist({ ...data, transactions: [...data.transactions, item] });
+    }, payment ? "Payment removed." : "Payment recorded in Bills.");
+  }
 
   function download(content: string, type: string, filename: string) {
     const url = URL.createObjectURL(new Blob([content], { type }));
@@ -192,13 +242,15 @@ export function App() {
       if (!window.confirm("Replace this browser’s personal ledger and budgets with the backup?")) return;
       persist(restored);
       setStorageError(false);
+      clearFilters();
+      setWallet("");
       setNotice("Personal ledger restored.");
     } catch (failure) {
       setError(failure instanceof SyntaxError ? "This file is not a valid JSON backup." :
         failure instanceof Error ? failure.message : "The backup could not be restored.");
     }
   }
-  const choosePeriod = (value: Period) => { setError(""); setPeriod(value); };
+  const choosePeriod = (value: Period) => { setError(""); setPeriod(value); if (value === "week") { setMonth(thisMonth); setFrom(""); setTo(""); setPage(1); } };
   const close = () => { if (!busy) open(null); };
 
   return <main className="shell">
@@ -221,7 +273,22 @@ export function App() {
         <button aria-pressed={period === "week"} disabled={busy} onClick={() => choosePeriod("week")}>Weekly</button>
         <button aria-pressed={period === "month"} disabled={busy} onClick={() => choosePeriod("month")}>Monthly</button>
       </div>
-      <span>Philippine peso (PHP)</span>
+      <div className="ledger-selectors">
+        <label>Report month<input type="month" min="1900-01" max={thisMonth} value={month} disabled={busy}
+          onChange={(event) => {
+            const value = event.target.value;
+            if (!value || value < "1900-01" || value > thisMonth || !event.target.validity.valid) return;
+            if (value !== month) setDbPeriod(null);
+            setFrom(value + "-01");
+            setTo(dateKey(new Date(Number(value.slice(0, 4)), Number(value.slice(5)), 0)));
+            setMonth(value);
+            setPeriod("month");
+            setPage(1);
+          }} /></label>
+        <label>Account<select value={wallet} onChange={(event) => { setWallet(event.target.value); setPage(1); }}>
+          <option value="">All accounts</option>{accounts.map((name) => <option key={name}>{name}</option>)}
+        </select></label>
+      </div>
     </div>
     {backend === false && personal && <section className="backup-bar" aria-label="Personal ledger backups">
       <p>Records stay in this browser. Download a backup to keep a copy or move to another device.</p>
@@ -242,8 +309,17 @@ export function App() {
     {ready ? <>
       <section className="metrics" aria-label="Spending totals">
         <div><span>Net spending</span><strong>{money(spent)}</strong><small>Expenses minus refunds</small></div>
-        <div><span>{target - spent < 0 ? "Over budget" : "Budget remaining"}</span><strong>{money(Math.abs(target - spent))}</strong><small>Of {money(target)} budgeted</small></div>
-        <div><span>Change vs. last {period}</span><strong className={change > 0 ? "worse" : ""}>{change > 0 ? "+" : ""}{money(change)}</strong><small>Through the same day</small></div>
+        <div><span>Income</span><strong>{money(income)}</strong><small>{wallet || "All accounts"}</small></div>
+        <div><span>Cash flow</span><strong>{money(income - spent)}</strong><small>Income minus net spending</small></div>
+      </section>
+      <section className="finance-panel">
+        <div className="section-head"><div><h2>{money(Math.abs(remaining))} {remaining < 0 ? "over budget" : "left"}</h2>
+          <p>All accounts · {money(allSpent)} of {money(budget)} for the selected {period}</p></div>
+          <button disabled={busy} onClick={() => open("budget")}>Edit budgets</button>
+        </div>
+        <progress aria-label="Overall budget used" max={Math.max(1, budget)} value={Math.max(0, allSpent)} />
+        <div className="comparison">
+        <div><span>Change vs. last {period} </span><strong className={change > 0 ? "worse" : ""}>{change > 0 ? "+" : ""}{money(change)}</strong><small> Through the same day</small></div></div>
       </section>
       <div className="dashboard-grid">
         <section className="trend">
@@ -252,7 +328,7 @@ export function App() {
           <div className="legend"><span>Current {period}</span><span>Previous {period}</span></div>
         </section>
         <section className="budgets">
-          <div className="section-head"><h2>Category budgets</h2><button onClick={() => open("budget")}>Edit budgets</button></div>
+          <div className="section-head"><h2>Category budgets</h2></div>
           {categories.map((category) => <button className="category" key={category.name}
             aria-pressed={filter === category.name && from === dateKey(range.start) && to === dateKey(today)}
             onClick={() => filterBudget(category.name)}>
@@ -268,7 +344,7 @@ export function App() {
       <section className="spending-breakdown" aria-labelledby="spending-breakdown-title">
         <div className="section-head"><div>
           <h2 id="spending-breakdown-title">Spending by category</h2>
-          <p>{period === "week" ? "This week" : "This month"}’s expenses before refunds</p>
+          <p>Expenses before refunds · {wallet || "All accounts"}</p>
         </div></div>
         {gross > 0 ? <div className="spending-breakdown-body">
           <div className="spending-donut">
@@ -295,6 +371,25 @@ export function App() {
           </ul>
         </div> : <p className="empty">Add an expense in this period to see the category breakdown.</p>}
       </section>
+      {period === "month" && <section className="finance-panel">
+        <div className="section-head"><h2>Recurring bills</h2><button disabled={busy} onClick={() => open("bill")}>Add bill</button></div>
+        {settings.bills.filter((bill) => bill.start <= month && (!bill.end || month < bill.end)
+          && (!wallet || bill.account === wallet)).map((bill) => {
+          const due = month + "-" + String(Math.min(end.getDate(), bill.day)).padStart(2, "0");
+          const payment = data.transactions.find((row) => row.occurrence === bill.id + ":" + month);
+          return <div className="bill-row" key={bill.id}>
+            <div><b>{bill.description} · {money(payment?.amount ?? bill.amount)}</b>
+              <p>{bill.account} · {payment ? "Paid " + payment.date : "Due " + due}</p></div>
+            <div className="actions">
+              <button disabled={busy} onClick={() => togglePayment(bill, due, payment)}>{payment ? "Undo payment" : "Mark paid"}</button>
+              {!bill.end && <button disabled={busy} onClick={() => {
+                if (!confirm("Stop this bill from the selected month onward? Recorded transactions will stay.")) return;
+                saveSettings({ ...settings, bills: settings.bills.map((item) => item.id === bill.id ? { ...item, end: month } : item) }, "Bill stopped.");
+              }}>Stop recurring</button>}
+            </div>
+          </div>;
+        })}
+      </section>}
       <section className="transactions">
         <div className="section-head">
           <div><h2>Transactions</h2>
@@ -316,7 +411,7 @@ export function App() {
             setFilter(event.target.value);
             setPage(1);
           }}>
-            <option value="">All categories</option>
+            <option value="">All categories</option><option>Income</option>
             {categoryNames.map((name) => <option key={name}>{name}</option>)}
           </select></label>
           <label>From<input type="date" value={from} aria-invalid={invalidDates} onChange={(event) => {
@@ -331,9 +426,9 @@ export function App() {
         {invalidDates && <p className="error" role="alert">The end date must be on or after the start date.</p>}
         {visible.length ? <div className="table-wrap"><table>
           <thead><tr><th>Date</th><th>Description</th><th>Category</th><th className="numeric">Amount</th><th><span className="sr-only">Actions</span></th></tr></thead>
-          <tbody>{visible.map((item) => <tr key={item.id}><td>{item.date}</td><td>{item.description}</td>
-            <td><span className="tag">{item.category}</span></td>
-            <td className={"numeric " + (item.amount < 0 ? "refund" : "")}>{money(item.amount)}</td>
+          <tbody>{visible.map((item) => <tr key={item.id}><td>{item.date}</td><td>{item.description}<small className="account-note">{item.account ?? "Unassigned"} · {item.income ? "Income" : item.amount < 0 ? "Refund" : "Expense"}</small></td>
+            <td><span className="tag">{item.income ? "Income" : item.category}</span></td>
+            <td className={"numeric " + (item.income || item.amount < 0 ? "refund" : "")}>{item.income ? "+" : ""}{money(item.amount)}</td>
             <td><button className="quiet" aria-label={"Edit " + item.description} onClick={() => open("entry", item)}>Edit</button></td></tr>)}</tbody>
         </table></div> : !invalidDates && <p className="empty">{hasFilters ? "No transactions match these filters." : "Add a transaction or import a CSV to start tracking spending."}</p>}
         {pageCount > 1 && <nav className="transaction-pages" aria-label="Transaction pages">
@@ -345,15 +440,24 @@ export function App() {
         </nav>}
       </section>
     </> : !storageError && <p role="status">Loading spending data…</p>}
-    {modal && <Modal title={modal === "entry" ? editing ? "Edit transaction" : "Add transaction" : modal === "budget" ? "Edit " + period + "ly budgets" : "Import transactions"} close={close}>
+    {modal && <Modal title={modal === "bill" ? "Add monthly bill" : modal === "entry" ? editing ? "Edit transaction" : "Add transaction" : modal === "budget" ? "Edit " + period + "ly budgets" : "Import transactions"} close={close}>
       {error && <p className="error" role="alert">{error}</p>}
+      {modal === "bill" && <form onSubmit={addBill}>
+        <label>Bill name<input name="description" required maxLength={120} /></label>
+        <label>Amount (PHP)<input type="number" name="amount" required min=".01" max="1000000" step=".01" /></label>
+        <label>Due day of each month<input type="number" name="day" min="1" max="31" required /></label>
+        <label>Account<select name="account" defaultValue={wallet || "Bank"}>{accounts.map((name) => <option key={name}>{name}</option>)}</select></label>
+        <p>Starts {month}. Mark paid to record an expense.</p>
+        <button className="primary" disabled={busy}>Save bill</button>
+      </form>}
       {modal === "entry" && <form onSubmit={saveEntry}>
         <label>Description<input name="description" required maxLength={120} defaultValue={editing?.description} /></label>
         <div className="form-grid">
           <label>Date<input name="date" type="date" required min="1900-01-01" max="9999-12-31" defaultValue={editing?.date ?? dateKey(today)} /></label>
           <label>Amount (PHP)<input name="amount" type="number" required min=".01" max="1000000" step=".01" defaultValue={editing ? Math.abs(editing.amount) / 100 : undefined} /></label>
-          <label>Category<select name="category" defaultValue={editing?.category}>{categoryNames.map((name) => <option key={name}>{name}</option>)}</select></label>
-          <label>Type<select name="type" defaultValue={editing && editing.amount < 0 ? "refund" : "expense"}><option value="expense">Expense</option><option value="refund">Refund</option></select></label>
+          <label>Account<select name="account" defaultValue={editing ? editing.account ?? "Unassigned" : wallet || "Bank"}>{accounts.map((name) => <option key={name}>{name}</option>)}</select></label>
+          <label>Category<select disabled={incomeEntry || !!editing?.occurrence} name="category" defaultValue={editing?.category}>{categoryNames.map((name) => <option key={name}>{name}</option>)}</select></label>
+          <label>Type<select name="type" disabled={!!editing?.occurrence} onChange={(event) => setIncomeEntry(event.target.value === "income")} defaultValue={editing?.income ? "income" : editing && editing.amount < 0 ? "refund" : "expense"}><option value="expense">Expense</option><option value="refund">Refund</option><option value="income">Income</option></select></label>
         </div>
         <div className="form-actions">
           {editing && <button type="button" className="danger" disabled={busy} onClick={() => {
@@ -369,6 +473,11 @@ export function App() {
       {modal === "budget" && <form onSubmit={(event) => {
         event.preventDefault();
         const fields = new FormData(event.currentTarget);
+        const limits = { ...settings.limits };
+        if (period === "month") {
+          if (fields.get("monthlyLimit")) limits[month] = Math.round(Number(fields.get("monthlyLimit")) * 100);
+          else delete limits[month];
+        }
         const candidate = data.categories.map((category) => ({ ...category,
           [period === "week" ? "weekly_budget" : "monthly_budget"]: Math.round(Number(fields.get(category.name)) * 100),
         }));
@@ -376,16 +485,22 @@ export function App() {
           if (backend) {
             const payload = Object.fromEntries(candidate.map((category) => [category.name,
               period === "week" ? category.weekly_budget : category.monthly_budget]));
-            await api("budgets/" + period, "PUT", payload);
-          } else persist({ ...data, categories: candidate });
+            const query = period === "month" ? "?month=" + month + "&limit=" + (limits[month] ?? 0) : "";
+            await api("budgets/" + period + query, "PUT", payload);
+          } else persist({ ...data, categories: candidate, settings: { ...settings, limits } });
         }, "Budgets updated.");
       }}>
+        {period === "month" && <label>Overall limit for {month} (PHP)
+          <input type="number" name="monthlyLimit" step=".01" min=".01" max="1000000"
+            placeholder="Use category total" defaultValue={settings.limits[month] ? settings.limits[month] / 100 : ""} />
+        </label>}
+        <p>Category limits apply to every {period}.</p>
         {categories.map((category) => <label key={category.name}>{category.name}<input name={category.name} type="number"
           required min="0" max="1000000" step=".01" defaultValue={category.target / 100} /></label>)}
         <div className="form-actions"><button className="primary" disabled={busy}>Save budgets</button></div>
       </form>}
       {modal === "import" && <div>
-        <p>Use columns named <code>date,description,amount</code> and optionally <code>category</code>. Use YYYY-MM-DD dates and negative amounts for refunds.</p>
+        <p>Use columns named <code>date,description,amount</code> and optionally <code>category</code>. Use YYYY-MM-DD dates and negative amounts for refunds. Optional type and account columns support income and multiple accounts.</p>
         <a download="sample-expenses.csv" href={"data:text/csv;charset=utf-8," + encodeURIComponent(
           "date,description,amount,category\r\n" + dateKey(today) + ",Lunch,195.00,Food\r\n" + dateKey(today) + ",Store refund,-59.00,Shopping\r\n")}>Download sample CSV</a>
         <label>CSV file<input type="file" accept=".csv,text/csv" disabled={busy} onChange={async (event) => {
@@ -404,7 +519,7 @@ export function App() {
               const checked = event.target.checked;
               setPreview((rows) => rows.map((item) => item.line === row.line ? { ...item, selected: checked } : item));
             }} />
-            <span>{row.item ? row.item.description + " · " + money(row.item.amount) : "Line " + row.line}
+            <span>{row.item ? row.item.description + (row.item.income ? " · Income" : "") + " · " + row.item.account + " · " + money(row.item.amount) : "Line " + row.line}
               {row.warning && <small>{row.warning}</small>}</span>
           </label>)}</div>
           <div className="form-actions"><button className="primary" disabled={busy || !preview.some((row) => row.selected)} onClick={() => {

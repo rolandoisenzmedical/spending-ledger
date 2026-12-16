@@ -10,12 +10,14 @@ function descriptionCell(description: string) {
 
 export function transactionCsv(rows: Transaction[]) {
   return [
-    "date,description,amount,category",
+    "date,description,amount,category,type,account",
     ...rows.map((row) => [
       row.date,
       descriptionCell(row.description),
       (row.amount / 100).toFixed(2),
       row.category,
+      row.income ? "income" : row.amount < 0 ? "refund" : "expense",
+      row.account ?? "Unassigned",
     ].join(",")),
   ].join("\r\n") + "\r\n";
 }

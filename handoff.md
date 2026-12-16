@@ -32,3 +32,5 @@ browsers or recover after clearing site data.
 The demo keeps each browser's changes in its own local storage. The
 database-backed edition is meant to stay on the user's computer. No hosted
 backend has been deployed.
+
+Check income, account filters, month changes and payment undo on release. Restore both v1 and v2 backups. The database applies additive account, income, payment and settings migrations on startup.
