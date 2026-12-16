@@ -7,6 +7,7 @@ import { validCategory, api, backup, fetchDashboard, localDashboard, readBackup,
 import { accounts, readSettings, bounds, paydayStatus, budgetAlerts, dateKey, inRange, money, parseAmount } from "./model";
 import type { Bill, Settings, Dashboard, Period, Transaction } from "./model";
 import { seed } from "./sample-data";
+import { ThemeSwitch } from "./ThemeSwitch";
 import { SpendingChart } from "./SpendingChart";
 
 
@@ -329,6 +330,7 @@ export function App() {
       <div className="mode">
         <span>{backend === null ? "Connecting" : backend ? "Local database" : personal ? "Personal · browser storage" : "Demo · sample data"}</span>
         {backend === false && <a href={personal ? "?" : "?mode=personal"}>{personal ? "Sample demo" : "Open personal ledger"}</a>}
+        <ThemeSwitch />
       </div>
     </header>
     <div className="page-head">
@@ -385,14 +387,14 @@ export function App() {
       <section className="metrics" aria-label="Spending totals">
         <div><span>Net spending</span><strong>{money(spent)}</strong><small>Expenses minus refunds</small></div>
         <div><span>Income</span><strong>{money(income)}</strong><small>{wallet || "All accounts"}</small></div>
-        <div><span>Cash flow</span><strong>{money(income - spent)}</strong><small>Income minus net spending</small></div>
+        <div><span>Cash flow</span><strong className={income >= spent ? "positive" : "worse"}>{money(income - spent)}</strong><small>Income minus net spending</small></div>
       </section>
       <section className="finance-panel">
-        <div className="section-head"><div><h2>{money(Math.abs(remaining))} {remaining < 0 ? "over budget" : "left"}</h2>
+        <div className="section-head"><div><h2 className={remaining < 0 ? "worse" : ""}>{money(Math.abs(remaining))} {remaining < 0 ? "over budget" : "left"}</h2>
           <p>All accounts · {money(allSpent)} of {money(budget)} for the selected {period}</p></div>
           <button disabled={busy} onClick={() => open("budget")}>Edit budgets</button>
         </div>
-        <progress aria-label="Overall budget used" aria-valuetext={`${money(allSpent)} of ${money(budget)}`} max={Math.max(1, budget)} value={Math.max(0, allSpent)} />
+        <progress className={remaining < 0 ? "over" : ""} aria-label="Overall budget used" aria-valuetext={`${money(allSpent)} of ${money(budget)}`} max={Math.max(1, budget)} value={Math.max(0, allSpent)} />
         <div className="comparison">
         <div><span>Change vs. last {period} </span><strong className={change > 0 ? "worse" : ""}>{change > 0 ? "+" : ""}{money(change)}</strong><small> Through the same day</small></div></div>
       </section>
@@ -484,7 +486,7 @@ export function App() {
         {cycle ? <>
           <p>{dates.format(cycle.start)} – {dates.format(cycle.end)} · All accounts</p>
           <strong>{cycle.message}</strong> · {money(cycle.used)} of {money(cycle.limit)}
-          <progress aria-label="Payday spending" aria-valuetext={`${money(cycle.used)} of ${money(cycle.limit)}`} max={cycle.limit} value={Math.max(0, cycle.used)} />
+          <progress className={cycle.used > cycle.limit ? "over" : ""} aria-label="Payday spending" aria-valuetext={`${money(cycle.used)} of ${money(cycle.limit)}`} max={cycle.limit} value={Math.max(0, cycle.used)} />
           <small>Resets each payday. No rollover.</small>
         </> : <p>Choose two days each month for a fresh spending limit.</p>}
       </section>

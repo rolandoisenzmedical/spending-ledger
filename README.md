@@ -11,6 +11,8 @@ transactions to CSV for spreadsheet analysis.
 - [Open the personal ledger](https://rolandoisenzmedical.github.io/spending-ledger/?mode=personal) to start with an empty ledger.
 - [Try the sample demo](https://rolandoisenzmedical.github.io/spending-ledger/) with fictional transactions.
 
+Choose **Light**, **Dark**, or **System** in the header. System follows your device by default. Your browser remembers one theme across both modes.
+
 The two modes use separate browser storage. Your personal entries and budgets
 stay in the browser profile you used to enter them. Use **Download backup** to
 keep a copy, and **Restore backup** to move your ledger to another browser.
