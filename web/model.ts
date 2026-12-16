@@ -76,7 +76,10 @@ export type Bill = {
   start: string;
   end?: string;
 };
-export type Settings = { bills: Bill[]; limits: Record<string, number> };
+export type Goal = { id: string; name: string; target: number; saved: number };
+export type Transfer = { id: string; date: string; from: string; to: string; amount: number };
+export type Payday = { first: number; second: number; amount: number };
+export type Settings = { payday?: Payday; goals?: Goal[]; transfers?: Transfer[]; bills: Bill[]; limits: Record<string, number> };
 
 export function readSettings(value: unknown): Settings {
   if (value === undefined) return { bills: [], limits: {} };
@@ -98,5 +101,57 @@ export function readSettings(value: unknown): Settings {
     }
     ids.add(bill.id);
   }
+  const p = settings.payday;
+  if (p && (!positive(p.amount) || !positive(p.first) || !positive(p.second)
+    || p.first >= p.second || p.second > 31)) throw new Error("Invalid payday plan.");
+  if (!Array.isArray(settings.goals ?? []) || !Array.isArray(settings.transfers ?? [])) throw new Error("Invalid plans.");
+  for (const goal of settings.goals ?? []) {
+    if (!goal || typeof goal.id !== "string" || ids.has(goal.id) || typeof goal.name !== "string"
+      || !goal.name.trim() || goal.name.length > 40 || !positive(goal.target)
+      || !(goal.saved === 0 || positive(goal.saved))) throw new Error("Invalid savings goal.");
+    ids.add(goal.id);
+  }
+  for (const t of settings.transfers ?? []) {
+    if (!t || typeof t.id !== "string" || ids.has(t.id) || !validDate(t.date) || !positive(t.amount)
+      || !accounts.includes(t.from) || !accounts.includes(t.to) || t.from === t.to) throw new Error("Invalid transfer.");
+    ids.add(t.id);
+  }
   return settings;
+}
+
+export function budgetAlerts(data: Dashboard, period: Period, today: Date) {
+  const { start } = bounds(period, today);
+  const totals = new Map<string, number>();
+  let spent = 0;
+  for (const row of data.transactions) {
+    if (row.income || !inRange(row.date, start, today)) continue;
+    spent += row.amount;
+    totals.set(row.category, (totals.get(row.category) ?? 0) + row.amount);
+  }
+  const rows = data.categories.map(c => ({
+    name: c.name, used: totals.get(c.name) ?? 0,
+    limit: period === "week" ? c.weekly_budget : c.monthly_budget,
+  }));
+  const override = period === "month" ? data.settings?.limits[dateKey(today).slice(0, 7)] : undefined;
+  rows.push({ name: "Overall", used: spent, limit: override ?? rows.reduce((n, c) => n + c.limit, 0) });
+  return rows.filter(r => r.used > 0 && r.used >= r.limit)
+    .map(r => ({ ...r, period, over: r.used > r.limit,
+      message: r.used > r.limit ? money(r.used - r.limit) + " over" :
+        r.used === r.limit ? "Limit reached" : money(r.limit - r.used) + " left" }));
+}
+
+export function paydayStatus(p: Payday, rows: Transaction[], today: Date) {
+  const dates: Date[] = [];
+  for (const offset of [-1, 0, 1]) {
+    const end = new Date(today.getFullYear(), today.getMonth() + offset + 1, 0);
+    for (const d of [p.first, p.second]) {
+      dates.push(new Date(end.getFullYear(), end.getMonth(), Math.min(d, end.getDate())));
+    }
+  }
+  const i = dates.findIndex(d => d > today);
+  const start = dates[i - 1];
+  const used = rows.filter(r => !r.income && inRange(r.date, start, today)).reduce((n,r) => n + r.amount, 0);
+  return { start, end: addDays(dates[i], -1), used, limit: p.amount, name: "Payday", period: "pay cycle",
+    over: used > p.amount, message: used > p.amount ? money(used - p.amount) + " over" :
+      used === p.amount ? "Limit reached" : money(p.amount - used) + " left" };
 }

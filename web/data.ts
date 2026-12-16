@@ -40,13 +40,18 @@ export function readBackup(text: string): Dashboard {
     throw new Error("Choose a Spending Ledger backup file.");
   }
 
+  const names: string[] = data.categories.map((c: { name: string }) => c?.name);
+  if (categoryNames.some(n => !names.includes(n)) || names.some(n => typeof n !== "string"
+    || !validCategory(n)) || new Set(names.map(n => n.toLowerCase())).size !== names.length) {
+    throw new Error("Invalid or duplicate categories.");
+  }
   const ids = new Set<string>();
   const occurrences = new Set<string>();
   const transactions = data.transactions.map((item: Partial<Transaction> | null) => {
     if (typeof item?.id !== "string" || !item.id || ids.has(item.id)
       || typeof item.date !== "string" || !validDate(item.date)
       || typeof item.description !== "string" || !item.description.trim() || item.description.length > 120
-      || !validAmount(item.amount) || item.amount === 0 || !categoryNames.includes(item.category as string)) {
+      || !validAmount(item.amount) || item.amount === 0 || !names.includes(item.category as string)) {
       throw new Error("The backup contains an invalid or repeated transaction.");
     }
     ids.add(item.id);
@@ -60,7 +65,7 @@ export function readBackup(text: string): Dashboard {
     return { id, date, description, amount, category, account, income, occurrence };
   });
 
-  const categories = categoryNames.map((name) => {
+  const categories = names.map((name) => {
     const matches = data.categories.filter((row: { name?: string } | null) => row?.name === name);
     const budget = matches[0];
     if (matches.length !== 1 || !validAmount(budget.weekly_budget) || budget.weekly_budget < 0
@@ -74,4 +79,9 @@ export function readBackup(text: string): Dashboard {
 
 export function fetchDashboard(period: Period, today: Date) {
   return api<Dashboard>("dashboard?as_of=" + dateKey(today) + "&period=" + period);
+}
+
+export function validCategory(name: string) {
+  return /^[\p{L}\p{N}][\p{L}\p{N} &()._-]{0,31}$/u.test(name)
+    && name === name.trim() && !["income", "overall", "monthlylimit"].includes(name.toLowerCase());
 }

@@ -109,3 +109,12 @@ Unassigned and expense, refund or income. Income and expenses are positive.
 Missing accounts default to Unassigned. Exports include both columns.
 JSON backup version 2 includes schedules, monthly limits and payment links.
 Version 1 backups still restore. Use JSON to preserve schedules and budgets.
+
+## Personal planning
+
+- Choose **Category budgets → Add category**. For example, name it Load and enter your weekly and monthly limits separately. Existing entries stay in their original categories. Edit them to reclassify. Create categories before importing CSV rows with their names.
+- Budget alerts use all wallets and current weekly, monthly and payday totals, even while looking at history. Expenses minus refunds count. Income and transfers are excluded. A zero limit alerts on positive spending. New categories increase the default overall limit unless you set a monthly override.
+- At exactly 100% you see Limit reached. Going over triggers another alert. Further spending updates the amount without repeated popups until you return below a threshold. Choose **Enable browser alerts** on a supported desktop browser and allow notifications. The test alert confirms setup. Amounts and category names may appear on the lock screen. Keep the app open. No background delivery or paid service is used.
+- Choose **Set paydays**. A plan for the 15th and 31st resets on the 15th and final day of each month. Each cycle starts fresh, even after overspending. Dates that coincide in a short month count once.
+- **Savings goals** track total saved manually. Update the saved total as you make progress. **Wallet activity** shows changes, not bank balances. Record transfers once. Remove an incorrect transfer and record it again.
+- Use a JSON backup to keep plans, categories and transfers with transactions. CSV contains transactions only. Store backups privately. Notification preferences are per browser and mode.
