@@ -80,3 +80,32 @@ The React app loads browser storage or the local API:
 In either mode, [csv.ts](../web/csv.ts) validates the file in the browser.
 Only the selected transactions are saved. In database mode, a batch is saved
 in one transaction and repeated transaction IDs are ignored.
+
+## Accounts, income and cash flow
+
+Choose Bank, GCash or Cash when recording an entry. Earlier entries appear
+under Unassigned until edited. Select an account to narrow the charts,
+cash flow, bill list and transactions. The overall budget covers all accounts.
+Income adds to cash flow. Refunds reduce expenses. Cash flow measures the
+selected period and excludes any opening balance.
+
+Choose a report month to review its dashboard and filter history to that month.
+Clear filters to see all dates. Weekly returns to the current week.
+Edit budgets lets you set an overall limit just for the selected month.
+Leave it blank to use the sum of category budgets. Category limits repeat.
+
+## Monthly bills
+
+Add a bill in Monthly view. The due day moves to the last day in shorter
+months when necessary. Mark paid records one expense for that month, dated
+on the due date or today if earlier. Edit the transaction to adjust its date.
+Undo payment removes that expense. Stop recurring hides the schedule from
+the selected month onward and preserves recorded transactions.
+
+## File compatibility
+
+CSV accepts optional account and type columns. Use Bank, GCash, Cash or
+Unassigned and expense, refund or income. Income and expenses are positive.
+Missing accounts default to Unassigned. Exports include both columns.
+JSON backup version 2 includes schedules, monthly limits and payment links.
+Version 1 backups still restore. Use JSON to preserve schedules and budgets.

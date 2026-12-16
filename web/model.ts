@@ -1,6 +1,9 @@
 export type Period = "week" | "month";
 export type Transaction = {
   id: string;
+  income?: boolean;
+  account?: string;
+  occurrence?: string | null;
   date: string;
   description: string;
   amount: number;
@@ -15,7 +18,7 @@ export type Category = {
   prior: number;
 };
 
-export type Dashboard = { transactions: Transaction[]; categories: Category[] };
+export type Dashboard = { settings?: Settings; transactions: Transaction[]; categories: Category[] };
 
 export const categoryNames = ["Food", "Transport", "Bills", "Shopping", "Other"];
 const pesoFormatter = new Intl.NumberFormat("en-PH", { style: "currency", currency: "PHP" });
@@ -61,4 +64,39 @@ export function validDate(value: string) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || value < "1900-01-01") return false;
   const date = new Date(value + "T12:00:00");
   return !Number.isNaN(date.getTime()) && dateKey(date) === value;
+}
+
+export const accounts = ["Bank", "GCash", "Cash", "Unassigned"];
+export type Bill = {
+  id: string;
+  description: string;
+  amount: number;
+  account: string;
+  day: number;
+  start: string;
+  end?: string;
+};
+export type Settings = { bills: Bill[]; limits: Record<string, number> };
+
+export function readSettings(value: unknown): Settings {
+  if (value === undefined) return { bills: [], limits: {} };
+  const settings = value as Settings;
+  const positive = (n: number) => Number.isInteger(n) && n > 0 && n <= 100000000;
+  const month = (s: string) => typeof s === "string" && validDate(s + "-01");
+  const ids = new Set<string>();
+  if (!Array.isArray(settings?.bills) || !settings.limits || typeof settings.limits !== "object"
+    || Array.isArray(settings.limits) || Object.entries(settings.limits).some(([key, n]) => !month(key) || !positive(n))) {
+    throw new Error("Invalid monthly settings.");
+  }
+  for (const bill of settings.bills) {
+    if (!bill || typeof bill.id !== "string" || !bill.id || ids.has(bill.id)
+      || typeof bill.description !== "string" || !bill.description.trim() || bill.description.length > 120
+      || !positive(bill.amount) || !accounts.includes(bill.account)
+      || !Number.isInteger(bill.day) || bill.day < 1 || bill.day > 31 || !month(bill.start)
+      || (bill.end !== undefined && (!month(bill.end) || bill.end < bill.start))) {
+      throw new Error("Invalid recurring bill.");
+    }
+    ids.add(bill.id);
+  }
+  return settings;
 }

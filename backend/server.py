@@ -1,4 +1,6 @@
 import os
+from typing import Literal
+from psycopg.types.json import Jsonb
 from contextlib import asynccontextmanager
 from datetime import date, timedelta
 from pathlib import Path
@@ -31,7 +33,52 @@ async def lifespan(_app):
 app = FastAPI(lifespan=lifespan)
 
 
+Account = Literal["Bank", "GCash", "Cash", "Unassigned"]
+
+
+class Bill(BaseModel):
+    id: UUID
+    description: str = Field(min_length=1, max_length=120)
+    day: int = Field(ge=1, le=31)
+    amount: StrictInt = Field(gt=0, le=100000000)
+    account: Account
+    start: str
+    end: str | None = None
+
+
+class Settings(BaseModel):
+    bills: list[Bill]
+    limits: dict[str, StrictInt]
+
+
+@app.put("/api/settings")
+def save_settings(settings: Settings):
+    months = list(settings.limits)
+    for bill in settings.bills:
+        months.append(bill.start)
+        if bill.end is not None:
+            months.append(bill.end)
+            if bill.end < bill.start:
+                raise HTTPException(422, "Invalid bill dates.")
+    try:
+        for month in months:
+            first = date.fromisoformat(month + "-01")
+            if first.year < 1900 or first.isoformat()[:7] != month:
+                raise ValueError
+    except ValueError:
+        raise HTTPException(422, "Invalid month.")
+    if any(not 0 < limit <= 100000000 for limit in settings.limits.values()):
+        raise HTTPException(422, "Invalid budget.")
+    with connect() as db:
+        db.execute("UPDATE ledger_settings SET value = %s WHERE id = 1",
+                   (Jsonb(settings.model_dump(mode="json", exclude_none=True)),))
+    return {"updated": True}
+
+
 class Transaction(BaseModel):
+    account: Account = "Unassigned"
+    occurrence: str | None = None
+    income: bool = False
     id: UUID
     date: date
     description: str = Field(min_length=1, max_length=120)
@@ -45,7 +92,9 @@ class Transaction(BaseModel):
 
     @field_validator("amount")
     @classmethod
-    def nonzero(cls, value):
+    def nonzero(cls, value, info):
+        if value < 0 and info.data.get('income'):
+            raise ValueError('Income must be positive.')
         if value == 0:
             raise ValueError("Enter a nonzero amount.")
         return value
@@ -80,7 +129,8 @@ def dashboard(as_of: date, period: str):
         transactions = db.execute(
             "SELECT * FROM transactions ORDER BY date DESC, description, id"
         ).fetchall()
-    return {"categories": categories, "transactions": transactions}
+        settings = db.execute("SELECT value FROM ledger_settings WHERE id = 1").fetchone()["value"]
+    return {"categories": categories, "transactions": transactions, "settings": settings}
 
 
 @app.post("/api/transactions")
@@ -89,9 +139,9 @@ def add_transactions(transactions: list[Transaction]):
         raise HTTPException(422, "Import up to 1,000 transactions at a time.")
     with connect() as db, db.cursor() as cursor:
         cursor.executemany(
-            """INSERT INTO transactions (id, date, description, amount, category)
-               VALUES (%(id)s, %(date)s, %(description)s, %(amount)s, %(category)s)
-               ON CONFLICT (id) DO NOTHING""",
+            """INSERT INTO transactions (id, date, description, amount, category, account, income, occurrence)
+               VALUES (%(id)s, %(date)s, %(description)s, %(amount)s, %(category)s, %(account)s, %(income)s, %(occurrence)s)
+               ON CONFLICT DO NOTHING""",
             [row.model_dump() for row in transactions],
         )
         inserted = cursor.rowcount
@@ -105,7 +155,8 @@ def update_transaction(transaction_id: UUID, item: Transaction):
     with connect() as db:
         result = db.execute(
             """UPDATE transactions SET date = %(date)s, description = %(description)s,
-               amount = %(amount)s, category = %(category)s WHERE id = %(id)s""",
+               amount = %(amount)s, category = %(category)s, account = %(account)s,
+               income = %(income)s WHERE id = %(id)s""",
             item.model_dump(),
         )
         if not result.rowcount:
@@ -121,7 +172,14 @@ def delete_transaction(transaction_id: UUID):
 
 
 @app.put("/api/budgets/{period}")
-def update_budgets(period: str, amounts: dict[str, StrictInt]):
+def update_budgets(period: str, amounts: dict[str, StrictInt], month: str | None = None, limit: int = 0):
+    if month is not None:
+        try:
+            first = date.fromisoformat(month + "-01")
+            if first.isoformat()[:7] != month or first.year < 1900 or period != "month" or not 0 <= limit <= 100000000:
+                raise ValueError
+        except ValueError:
+            raise HTTPException(422, "Invalid monthly limit.")
     if period not in PERIODS or set(amounts) != set(CATEGORIES):
         raise HTTPException(422, "Choose a valid period and category.")
     if any(not 0 <= amount <= 100000000 for amount in amounts.values()):
@@ -131,6 +189,13 @@ def update_budgets(period: str, amounts: dict[str, StrictInt]):
         "month": "UPDATE categories SET monthly_budget = %s WHERE name = %s",
     }
     with connect() as db, db.cursor() as cursor:
+        if month is not None:
+            settings = cursor.execute("SELECT value FROM ledger_settings WHERE id = 1 FOR UPDATE").fetchone()["value"]
+            if limit:
+                settings["limits"][month] = limit
+            else:
+                settings["limits"].pop(month, None)
+            cursor.execute("UPDATE ledger_settings SET value = %s WHERE id = 1", (Jsonb(settings),))
         cursor.executemany(query[period], [(amount, category) for category, amount in amounts.items()])
     return {"updated": True}
 

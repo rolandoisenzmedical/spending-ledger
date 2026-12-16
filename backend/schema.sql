@@ -21,3 +21,14 @@ INSERT INTO categories VALUES
     ('Shopping', 125000, 500000),
     ('Other', 100000, 400000)
 ON CONFLICT DO NOTHING;
+
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS account text NOT NULL DEFAULT 'Unassigned';
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS income boolean NOT NULL DEFAULT false;
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS occurrence text;
+CREATE UNIQUE INDEX IF NOT EXISTS one_payment ON transactions(occurrence);
+
+CREATE TABLE IF NOT EXISTS ledger_settings (
+    id integer PRIMARY KEY CHECK (id = 1),
+    value jsonb NOT NULL
+);
+INSERT INTO ledger_settings VALUES (1, '{"bills":[],"limits":{}}') ON CONFLICT DO NOTHING;
