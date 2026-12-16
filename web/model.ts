@@ -1,3 +1,4 @@
+import type { Favorite } from "./shortcuts";
 export type Period = "week" | "month";
 export type Transaction = {
   id: string;
@@ -79,7 +80,7 @@ export type Bill = {
 export type Goal = { id: string; name: string; target: number; saved: number };
 export type Transfer = { id: string; date: string; from: string; to: string; amount: number };
 export type Payday = { first: number; second: number; amount: number };
-export type Settings = { payday?: Payday; goals?: Goal[]; transfers?: Transfer[]; bills: Bill[]; limits: Record<string, number> };
+export type Settings = { favorites?: Favorite[]; payday?: Payday; goals?: Goal[]; transfers?: Transfer[]; bills: Bill[]; limits: Record<string, number> };
 
 export function readSettings(value: unknown): Settings {
   if (value === undefined) return { bills: [], limits: {} };
@@ -115,6 +116,13 @@ export function readSettings(value: unknown): Settings {
     if (!t || typeof t.id !== "string" || ids.has(t.id) || !validDate(t.date) || !positive(t.amount)
       || !accounts.includes(t.from) || !accounts.includes(t.to) || t.from === t.to) throw new Error("Invalid transfer.");
     ids.add(t.id);
+  }
+  if (settings.favorites !== undefined && (!Array.isArray(settings.favorites) ||
+    settings.favorites.some(f => !f || typeof f.description !== "string" || !f.description.trim()
+      || f.description.length > 120 || typeof f.income !== "boolean" || !accounts.includes(f.account)
+      || typeof f.category !== "string" || !Number.isInteger(f.amount)
+      || !positive(Math.abs(f.amount)) || (f.income && f.amount < 0)))) {
+    throw new Error("Invalid favorite transaction.");
   }
   return settings;
 }

@@ -1,3 +1,6 @@
+import { EntryFields } from "./EntryFields";
+import { calculate, recentCategories, sameFavorite, template } from "./shortcuts";
+import type { Favorite } from "./shortcuts";
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { previewCsv } from "./csv";
@@ -10,7 +13,6 @@ import { seed } from "./sample-data";
 import { ThemeSwitch } from "./ThemeSwitch";
 import { SpendingChart } from "./SpendingChart";
 
-
 const personal = new URLSearchParams(location.search).get("mode") === "personal";
 const percent = new Intl.NumberFormat("en-PH", { style: "percent", maximumFractionDigits: 1 });
 const dates = new Intl.DateTimeFormat("en-PH", { month: "short", day: "numeric" });
@@ -19,7 +21,10 @@ const pageSize = 25;
 
 function Modal({ title, children, close }: { title: string; children: ReactNode; close: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => { ref.current?.showModal(); }, []);
+  useEffect(() => {
+    ref.current?.showModal();
+    ref.current?.querySelector<HTMLInputElement>("[data-quick-amount]")?.focus();
+  }, []);
   return <dialog ref={ref} aria-labelledby="dialog-title" onCancel={(event) => { event.preventDefault(); close(); }}>
     <div className="dialog-head"><h2 id="dialog-title">{title}</h2><button type="button" onClick={close}>Close</button></div>
     {children}
@@ -44,13 +49,14 @@ export function App() {
   const [month, setMonth] = useState(thisMonth);
   const [view, setView] = useState("Overview");
   const [wallet, setWallet] = useState("");
-  const [incomeEntry, setIncomeEntry] = useState(false);
+  const [copy, setCopy] = useState<Favorite>();
+  const [deleted, setDeleted] = useState<Transaction[]>([]);
   const end = new Date(Number(month.slice(0, 4)), Number(month.slice(5)), 0);
   const today = month === thisMonth ? actual : end;
   const [backend, setBackend] = useState<boolean | null>(null);
   const [data, setData] = useState<Dashboard>(empty);
   const [dbPeriod, setDbPeriod] = useState<Period | null>(null);
-  const [modal, setModal] = useState<"category" | "goal" | "transfer" | "payday" | "entry" | "bill" | "import" | "budget" | null>(null);
+  const [modal, setModal] = useState<"category" | "goal" | "transfer" | "payday" | "entry" | "quick" | "bill" | "import" | "budget" | null>(null);
   const [editing, setEditing] = useState<Transaction | null>(null);
   const [filter, setFilter] = useState("");
   const [search, setSearch] = useState("");
@@ -105,10 +111,10 @@ export function App() {
     setData(next);
   }
 
-  function open(next: typeof modal, item: Transaction | null = null) {
+  function open(next: typeof modal, item: Transaction | null = null, preset?: Favorite) {
     setError("");
     setEditing(item);
-    setIncomeEntry(Boolean(item?.income));
+    setCopy(preset);
     setPreview([]);
     setModal(next);
   }
@@ -129,27 +135,59 @@ export function App() {
   function saveEntry(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
-    const description = String(fields.get("description")).trim();
-    const amount = parseAmount(String(fields.get("amount")));
-    if (!description || !Number.isFinite(amount) || amount < 0) {
-      setError("Enter a description and a positive amount with up to two decimal places.");
+    const incomeEntry = fields.get("type") === "income";
+    const description = String(fields.get("description")).trim() ||
+      (modal === "quick" ? String(fields.get("category")) : "");
+    const amount = calculate(String(fields.get("amount")));
+    if (!description || !Number.isFinite(amount)) {
+      setError("Enter a description and a positive total up to ₱1,000,000.");
       return;
     }
     const item = { id: editing?.id ?? crypto.randomUUID(), description,
       account: String(fields.get("account")), income: incomeEntry, occurrence: editing?.occurrence,
-      date: String(fields.get("date")), category: incomeEntry ? "Other" : editing?.occurrence ? "Bills" : String(fields.get("category")),
+      date: modal === "quick" ? dateKey(actual) : String(fields.get("date")), category: incomeEntry ? "Other" : editing?.occurrence ? "Bills" : String(fields.get("category")),
       amount: fields.get("type") === "refund" ? -amount : amount };
     void mutate(async () => {
       if (backend) {
         if (editing) await api("transactions/" + item.id, "PUT", item);
         else await api("transactions", "POST", [item]);
       } else persist({ ...data, transactions: [...data.transactions.filter((row) => row.id !== item.id), item] });
-    }, editing ? "Transaction updated." : "Transaction added.");
+    }, editing ? "Transaction updated." : `Added ${item.description} · ${money(item.amount)} · ${item.date}.`);
   }
 
   const range = bounds(period, today);
   const categoryNames = data.categories.map(c => c.name);
   const settings = readSettings(data.settings);
+  const favorites = settings.favorites ?? [];
+  const recent = recentCategories(data.transactions, dateKey(actual));
+
+  function toggleFavorite(preset: Favorite) {
+    const others = favorites.filter(f => !sameFavorite(f, preset));
+    const adding = others.length === favorites.length;
+    saveSettings({ ...settings, favorites: adding ? [...favorites, preset] : others },
+      adding ? "Favorite saved in Quick Add." : "Favorite removed.");
+  }
+
+  async function removeEntry(item: Transaction) {
+    if (backend) await api("transactions/" + item.id, "DELETE");
+    else persist({ ...data, transactions: data.transactions.filter(row => row.id !== item.id) });
+    setDeleted(stack => [...stack, item]);
+  }
+
+  function undoDelete(item: Transaction) {
+    void mutate(async () => {
+      if (data.transactions.some(row => row.id === item.id || (item.occurrence && row.occurrence === item.occurrence))) {
+        throw new Error("This transaction or bill payment is already recorded.");
+      }
+      if (backend) {
+        const result = await api<{ inserted: number }>("transactions", "POST", [item]);
+        if (!result.inserted) throw new Error("This entry already exists. Refresh the dashboard.");
+      } else persist({ ...data, transactions: [...data.transactions, item] });
+      setDeleted(stack => stack.slice(0, -1));
+    }, "Transaction restored.");
+  }
+  const lastDeleted = deleted.at(-1);
+  const isFavorite = (item: Transaction) => favorites.some(f => sameFavorite(f, template(item)));
   const scoped = data.transactions.filter((row) => !wallet || (row.account ?? "Unassigned") === wallet);
   const expenses = scoped.filter((row) => !row.income);
   const current = expenses.filter((item) => inRange(item.date, range.start, today));
@@ -266,8 +304,8 @@ export function App() {
     if (payment && !confirm("Remove this payment from transactions and mark the bill unpaid?")) return;
     void mutate(async () => {
       if (payment) {
-        if (backend) await api("transactions/" + payment.id, "DELETE");
-        else persist({ ...data, transactions: data.transactions.filter((item) => item.id !== payment.id) });
+        await removeEntry(payment);
+
         return;
       }
       const item = { id: crypto.randomUUID(), category: "Bills", description: bill.description,
@@ -312,6 +350,7 @@ export function App() {
       const restored = readBackup(await file.text());
       if (!window.confirm("Replace this browser’s personal ledger and budgets with the backup?")) return;
       persist(restored);
+      setDeleted([]);
       setStorageError(false);
       clearFilters();
       setWallet("");
@@ -339,6 +378,7 @@ export function App() {
         : `${dates.format(range.start)} – ${dates.format(today)}, ${today.getFullYear()}`}</p></div>
       <div className="actions">
         <button disabled={!ready || busy} onClick={() => open("import")}>Import CSV</button>
+        <button disabled={!ready || busy} onClick={() => open("quick")}>Quick Add</button>
         <button className="primary" disabled={!ready || busy} onClick={() => open("entry")}>＋ Add transaction</button>
       </div>
     </div>
@@ -380,6 +420,11 @@ export function App() {
     </section>}
     {!modal && error && <p className="error" role="alert">{error} {backend && <button onClick={() => void mutate(async () => {}, "Dashboard refreshed.")}>Retry</button>}</p>}
     <div className="notice" role="status">{notice}</div>
+    {lastDeleted && <div className="undo-row" role="status">
+      <span>Deleted {lastDeleted.description} · {money(lastDeleted.amount)}</span>
+      <button disabled={busy || !ready} onClick={() => undoDelete(lastDeleted)}>Undo</button>
+      <button disabled={busy} onClick={() => setDeleted(stack => stack.slice(0, -1))}>Dismiss</button>
+    </div>}
     {popup && <div role="alert" className="budget-popup">{popup}<button onClick={() => setPopup("")}>Dismiss</button></div>}
     {ready ? <>
       <nav className="view-switch" aria-label="Ledger sections">{["Overview", "Transactions", "Planning", "Reports"].map(name => <button key={name} aria-pressed={view === name} onClick={() => setView(name)}>{name}</button>)}</nav>
@@ -556,7 +601,13 @@ export function App() {
           <tbody>{visible.map((item) => <tr key={item.id}><td>{item.date}</td><td>{item.description}<small className="account-note">{item.account ?? "Unassigned"} · {item.income ? "Income" : item.amount < 0 ? "Refund" : "Expense"}</small></td>
             <td><span className="tag">{item.income ? "Income" : item.category}</span></td>
             <td className={"numeric " + (item.income || item.amount < 0 ? "refund" : "")}>{item.income ? "+" : ""}{money(item.amount)}</td>
-            <td><button className="quiet" aria-label={"Edit " + item.description} onClick={() => open("entry", item)}>Edit</button></td></tr>)}</tbody>
+            <td className="row-actions">
+              <button className="quiet" aria-label={"Edit " + item.description} onClick={() => open("entry", item)}>Edit</button>
+              <button className="quiet" aria-label={"Duplicate " + item.description} onClick={() => open("entry", null, template(item))}>Duplicate</button>
+              <button disabled={busy} className="quiet" aria-label={"Favorite " + item.description}
+                aria-pressed={isFavorite(item)}
+                onClick={() => toggleFavorite(template(item))} title="Toggle favorite">{isFavorite(item) ? "★" : "☆"}</button>
+            </td></tr>)}</tbody>
         </table></div> : !invalidDates && <p className="empty">{hasFilters ? "No transactions match these filters." : "Add a transaction or import a CSV to start tracking spending."}</p>}
         {pageCount > 1 && <nav className="transaction-pages" aria-label="Transaction pages">
           <span>{firstRow + 1}–{firstRow + visible.length} of {matching.length}</span>
@@ -567,7 +618,7 @@ export function App() {
         </nav>}
       </section>}
     </> : !storageError && <p role="status">Loading spending data…</p>}
-    {modal && <Modal title={modal === "category" ? "Add category" : modal === "goal" ? "Savings goal" : modal === "transfer" ? "Transfer funds" : modal === "payday" ? "Payday budget" : modal === "bill" ? "Add monthly bill" : modal === "entry" ? editing ? "Edit transaction" : "Add transaction" : modal === "budget" ? "Edit " + period + "ly budgets" : "Import transactions"} close={close}>
+    {modal && <Modal title={modal === "category" ? "Add category" : modal === "goal" ? "Savings goal" : modal === "transfer" ? "Transfer funds" : modal === "payday" ? "Payday budget" : modal === "bill" ? "Add monthly bill" : modal === "quick" ? "Quick Add" : modal === "entry" ? copy ? "New from transaction" : editing ? "Edit transaction" : "Add transaction" : modal === "budget" ? "Edit " + period + "ly budgets" : "Import transactions"} close={close}>
       {error && <p className="error" role="alert">{error}</p>}
       {modal === "category" && <form onSubmit={event => {
         event.preventDefault();
@@ -639,24 +690,32 @@ export function App() {
         <p>Starts {month}. Mark paid to record an expense.</p>
         <button className="primary" disabled={busy}>Save bill</button>
       </form>}
-      {modal === "entry" && <form onSubmit={saveEntry}>
-        <label>Description<input name="description" required maxLength={120} defaultValue={editing?.description} /></label>
-        <div className="form-grid">
-          <label>Date<input name="date" type="date" required min="1900-01-01" max="9999-12-31" defaultValue={editing?.date ?? dateKey(today)} /></label>
-          <label>Amount (PHP)<input name="amount" type="number" required min=".01" max="1000000" step=".01" defaultValue={editing ? Math.abs(editing.amount) / 100 : undefined} /></label>
-          <label>Account<select name="account" defaultValue={editing ? editing.account ?? "Unassigned" : wallet || "Bank"}>{accounts.map((name) => <option key={name}>{name}</option>)}</select></label>
-          <label>Category<select disabled={incomeEntry || !!editing?.occurrence} name="category" defaultValue={editing?.category}>{categoryNames.map((name) => <option key={name}>{name}</option>)}</select></label>
-          <label>Type<select name="type" disabled={!!editing?.occurrence} onChange={(event) => setIncomeEntry(event.target.value === "income")} defaultValue={editing?.income ? "income" : editing && editing.amount < 0 ? "refund" : "expense"}><option value="expense">Expense</option><option value="refund">Refund</option><option value="income">Income</option></select></label>
-        </div>
+      {modal === "quick" && <>
+        {!favorites.length && <p className="account-note">Use ★ in Transactions to save favorites here.</p>}
+        <p>Expense for today · {dateKey(actual)}</p>
+        {favorites.length > 0 && <div className="favorites" aria-label="Favorites">
+          <h3>Favorites</h3>
+          {favorites.map((f, index) => <div key={index}>
+            <button type="button" disabled={busy} onClick={() => open("entry", null, f)}>
+              {f.description} · {money(f.amount)}
+              <small className="account-note">{f.income ? "Income" : f.amount < 0 ? "Refund" : f.category} · {f.account}</small>
+            </button>
+            <button type="button" disabled={busy} aria-label={"Remove favorite " + f.description}
+              onClick={() => toggleFavorite(f)}>Remove</button>
+          </div>)}
+        </div>}
+      </>}
+      {(modal === "entry" || modal === "quick") && <form key={modal} onSubmit={saveEntry}>
+        <EntryFields initial={editing ? template(editing) : copy} quick={modal === "quick"}
+          locked={Boolean(editing?.occurrence)} date={editing?.date ?? dateKey(copy ? actual : today)}
+          account={wallet || "Bank"} names={categoryNames} recent={recent} />
+
         <div className="form-actions">
           {editing && <button type="button" className="danger" disabled={busy} onClick={() => {
             if (!confirm("Delete this transaction?")) return;
-            void mutate(async () => {
-              if (backend) await api("transactions/" + editing.id, "DELETE");
-              else persist({ ...data, transactions: data.transactions.filter((item) => item.id !== editing.id) });
-            }, "Transaction deleted.");
+            void mutate(() => removeEntry(editing), "Transaction deleted.");
           }}>Delete</button>}
-          <button className="primary" disabled={busy}>Save transaction</button>
+          <button className="primary" disabled={busy}>{modal === "quick" ? "Save expense" : "Save transaction"}</button>
         </div>
       </form>}
       {modal === "budget" && <form onSubmit={(event) => {

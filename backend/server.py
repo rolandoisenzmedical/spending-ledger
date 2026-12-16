@@ -66,7 +66,16 @@ class Transfer(BaseModel):
     amount: StrictInt = Field(gt=0, le=100000000)
 
 
+class Favorite(BaseModel):
+    description: str = Field(min_length=1, max_length=120)
+    account: Account
+    category: str
+    income: bool
+    amount: StrictInt = Field(ge=-100000000, le=100000000)
+
+
 class Settings(BaseModel):
+    favorites: list[Favorite] = []
     transfers: list[Transfer] = []
     goals: list[Goal] = []
     payday: Payday | None = None
@@ -76,6 +85,9 @@ class Settings(BaseModel):
 
 @app.put("/api/settings")
 def save_settings(settings: Settings):
+    for favorite in settings.favorites:
+        if not favorite.description.strip() or not favorite.amount or (favorite.income and favorite.amount < 0):
+            raise HTTPException(422, "Invalid favorite transaction.")
     if settings.payday and settings.payday.first >= settings.payday.second:
         raise HTTPException(422, "Invalid paydays.")
     if any(t.source == t.to for t in settings.transfers):
@@ -97,6 +109,8 @@ def save_settings(settings: Settings):
     if any(not 0 < limit <= 100000000 for limit in settings.limits.values()):
         raise HTTPException(422, "Invalid budget.")
     with connect() as db:
+        if settings.favorites:
+            check_categories(db, {favorite.category for favorite in settings.favorites})
         db.execute("UPDATE ledger_settings SET value = %s WHERE id = 1",
                    (Jsonb(settings.model_dump(mode="json", by_alias=True, exclude_none=True)),))
     return {"updated": True}

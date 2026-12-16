@@ -74,7 +74,9 @@ export function readBackup(text: string): Dashboard {
     }
     return { name, weekly_budget: budget.weekly_budget, monthly_budget: budget.monthly_budget, spent: 0, prior: 0 };
   });
-  return { transactions, categories, settings: readSettings(data.settings) };
+  const settings = readSettings(data.settings);
+  if (settings.favorites?.some(f => !names.includes(f.category))) throw new Error("Unknown favorite category.");
+  return { transactions, categories, settings };
 }
 
 export function fetchDashboard(period: Period, today: Date) {

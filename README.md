@@ -6,6 +6,15 @@ hand or import them from a CSV. Compare weekly and monthly spending, set
 category budgets, and search or filter transaction history. Export matching
 transactions to CSV for spreadsheet analysis.
 
+## Everyday shortcuts
+
+- **Quick Add** records an expense for today, even when reviewing a past month. Choose an account and category. A blank description uses the category name.
+- **Recent** shows up to three categories based on transaction dates. Change the selection before saving.
+- **Amount** accepts arithmetic such as `150 + 80 + 45` or `3 × 45`. Multiplication and division come first, rounded to centavos. Check the displayed total before saving.
+- In **Transactions**, select **★** to save a favorite in Quick Add. Favorites are templates included in personal backups. Removing a favorite keeps the original entry.
+- **Duplicate** and favorites open an editable copy dated today. Save to record it. Copies of bill payments are independent transactions.
+- **Undo** restores deleted transactions and removed bill payments, newest deletion first. Dismiss skips that deletion. Reloading or restoring a backup clears undo history.
+
 ## Use it on GitHub Pages
 
 - [Open the personal ledger](https://rolandoisenzmedical.github.io/spending-ledger/?mode=personal) to start with an empty ledger.
