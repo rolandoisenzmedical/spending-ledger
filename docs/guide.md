@@ -118,3 +118,5 @@ Version 1 backups still restore. Use JSON to preserve schedules and budgets.
 - Choose **Set paydays**. A plan for the 15th and 31st resets on the 15th and final day of each month. Each cycle starts fresh, even after overspending. Dates that coincide in a short month count once.
 - **Savings goals** track total saved manually. Update the saved total as you make progress. **Wallet activity** shows changes, not bank balances. Record transfers once. Remove an incorrect transfer and record it again.
 - Use a JSON backup to keep plans, categories and transfers with transactions. CSV contains transactions only. Store backups privately. Notification preferences are per browser and mode.
+
+Use Overview for totals and alerts, Transactions for history and search, Planning for bills, paydays, goals and wallets, and Reports for charts and category budgets.

@@ -41,6 +41,7 @@ export function App() {
   }, [actual]);
   const [period, setPeriod] = useState<Period>("month");
   const [month, setMonth] = useState(thisMonth);
+  const [view, setView] = useState("Overview");
   const [wallet, setWallet] = useState("");
   const [incomeEntry, setIncomeEntry] = useState(false);
   const end = new Date(Number(month.slice(0, 4)), Number(month.slice(5)), 0);
@@ -293,6 +294,7 @@ export function App() {
   }
 
   function filterBudget(name: string) {
+    setView("Transactions");
     const selected = filter === name && from === dateKey(range.start) && to === dateKey(today);
     setFilter(selected ? "" : name);
     setFrom(selected ? "" : dateKey(range.start));
@@ -375,6 +377,8 @@ export function App() {
     <div className="notice" role="status">{notice}</div>
     {popup && <div role="alert" className="budget-popup">{popup}<button onClick={() => setPopup("")}>Dismiss</button></div>}
     {ready ? <>
+      <nav className="view-switch" aria-label="Ledger sections">{["Overview", "Transactions", "Planning", "Reports"].map(name => <button key={name} aria-pressed={view === name} onClick={() => setView(name)}>{name}</button>)}</nav>
+      {view === "Overview" && <>
       <section className="metrics" aria-label="Spending totals">
         <div><span>Net spending</span><strong>{money(spent)}</strong><small>Expenses minus refunds</small></div>
         <div><span>Income</span><strong>{money(income)}</strong><small>{wallet || "All accounts"}</small></div>
@@ -398,7 +402,8 @@ export function App() {
           <b>{a.name} · This {a.period}</b><span>{money(a.used)} of {money(a.limit)}</span><strong>{a.message}</strong>
         </div>)}
       </section>
-      <div className="dashboard-grid">
+      </>}
+      {view === "Reports" && <><div className="dashboard-grid">
         <section className="trend">
           <div className="section-head"><div><h2>Spending trend</h2><p>Running total through the period</p></div></div>
           <SpendingChart rows={current} prior={previous} period={period} today={today} />
@@ -448,6 +453,8 @@ export function App() {
           </ul>
         </div> : <p className="empty">Add an expense in this period to see the category breakdown.</p>}
       </section>
+      </>}
+      {view === "Planning" && <>
       {period === "month" && <section className="finance-panel">
         <div className="section-head"><h2>Recurring bills</h2><button disabled={busy} onClick={() => open("bill")}>Add bill</button></div>
         {settings.bills.filter((bill) => bill.start <= month && (!bill.end || month < bill.end)
@@ -502,7 +509,8 @@ export function App() {
             <button disabled={busy} onClick={() => confirm("Remove this transfer?") && saveSettings({ ...settings, transfers: transfers.filter(r => r.id !== t.id) }, "Transfer removed.")}>Remove</button>
           </div>)}</details>}
       </section>
-      <section className="transactions">
+      </>}
+      {view === "Transactions" && <section className="transactions">
         <div className="section-head">
           <div><h2>Transactions</h2>
             <p role="status">{matching.length} {matching.length === 1 ? "entry" : "entries"}{hasFilters ? " matching" : ""}</p>
@@ -550,7 +558,7 @@ export function App() {
             <button disabled={currentPage === pageCount} onClick={() => setPage(currentPage + 1)}>Next</button>
           </div>
         </nav>}
-      </section>
+      </section>}
     </> : !storageError && <p role="status">Loading spending data…</p>}
     {modal && <Modal title={modal === "category" ? "Add category" : modal === "goal" ? "Savings goal" : modal === "transfer" ? "Transfer funds" : modal === "payday" ? "Payday budget" : modal === "bill" ? "Add monthly bill" : modal === "entry" ? editing ? "Edit transaction" : "Add transaction" : modal === "budget" ? "Edit " + period + "ly budgets" : "Import transactions"} close={close}>
       {error && <p className="error" role="alert">{error}</p>}

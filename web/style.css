@@ -751,3 +751,6 @@ input:not([type=checkbox]),select {
 }
 .finance-panel summary { cursor:pointer; padding:.75rem 0; font-weight:600; }
 .finance-panel .section-head,.budgets .section-head { flex-wrap:wrap; gap:.6rem; }
+
+.view-switch { display:flex; flex-wrap:wrap; gap:.4rem; margin:1rem 0; }
+.view-switch button[aria-pressed=true] { background:#182541; color:white; }
