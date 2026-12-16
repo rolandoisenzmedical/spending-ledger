@@ -15,7 +15,6 @@ from pydantic import BaseModel, Field, StrictInt, field_validator
 BACKEND_DIR = Path(__file__).resolve().parent
 DEMO_DIR = BACKEND_DIR.parent / "demo"
 PERIODS = {"week", "month"}
-CATEGORIES = ["Food", "Transport", "Bills", "Shopping", "Other"]
 SUMMARY_SQL = (BACKEND_DIR / "summary.sql").read_text(encoding="utf-8")
 
 
@@ -46,13 +45,41 @@ class Bill(BaseModel):
     end: str | None = None
 
 
+class Payday(BaseModel):
+    first: int = Field(ge=1, le=30)
+    second: int = Field(ge=2, le=31)
+    amount: StrictInt = Field(gt=0, le=100000000)
+
+
+class Goal(BaseModel):
+    id: UUID
+    name: str = Field(min_length=1, max_length=40)
+    target: StrictInt = Field(gt=0, le=100000000)
+    saved: StrictInt = Field(ge=0, le=100000000)
+
+
+class Transfer(BaseModel):
+    id: UUID
+    date: date
+    source: Account = Field(alias="from")
+    to: Account
+    amount: StrictInt = Field(gt=0, le=100000000)
+
+
 class Settings(BaseModel):
+    transfers: list[Transfer] = []
+    goals: list[Goal] = []
+    payday: Payday | None = None
     bills: list[Bill]
     limits: dict[str, StrictInt]
 
 
 @app.put("/api/settings")
 def save_settings(settings: Settings):
+    if settings.payday and settings.payday.first >= settings.payday.second:
+        raise HTTPException(422, "Invalid paydays.")
+    if any(t.source == t.to for t in settings.transfers):
+        raise HTTPException(422, "Choose different wallets.")
     months = list(settings.limits)
     for bill in settings.bills:
         months.append(bill.start)
@@ -71,7 +98,7 @@ def save_settings(settings: Settings):
         raise HTTPException(422, "Invalid budget.")
     with connect() as db:
         db.execute("UPDATE ledger_settings SET value = %s WHERE id = 1",
-                   (Jsonb(settings.model_dump(mode="json", exclude_none=True)),))
+                   (Jsonb(settings.model_dump(mode="json", by_alias=True, exclude_none=True)),))
     return {"updated": True}
 
 
@@ -99,12 +126,28 @@ class Transaction(BaseModel):
             raise ValueError("Enter a nonzero amount.")
         return value
 
-    @field_validator("category")
-    @classmethod
-    def known_category(cls, value):
-        if value not in CATEGORIES:
-            raise ValueError("Choose a category from the list.")
-        return value
+
+class Category(BaseModel):
+    name: str = Field(max_length=32, pattern=r"^[\p{L}\p{N}][\p{L}\p{N} &()._-]*$")
+    weekly_budget: StrictInt = Field(ge=0, le=100000000)
+    monthly_budget: StrictInt = Field(ge=0, le=100000000)
+
+
+@app.post("/api/categories")
+def create_category(item: Category):
+    with connect() as db:
+        db.execute("LOCK TABLE categories IN SHARE ROW EXCLUSIVE MODE")
+        names = {r["name"].lower() for r in db.execute("SELECT name FROM categories")}
+        if item.name.strip() != item.name or item.name.lower() in names | {"income", "overall", "monthlylimit"}:
+            raise HTTPException(422, "Choose a unique category name.")
+        db.execute("INSERT INTO categories (name, weekly_budget, monthly_budget) VALUES (%s, %s, %s)",
+                   (item.name, item.weekly_budget, item.monthly_budget))
+    return {"created": True}
+
+
+def check_categories(db, names):
+    if not names.issubset({r["name"] for r in db.execute("SELECT name FROM categories")}):
+        raise HTTPException(422, "Unknown category.")
 
 
 def reporting_dates(period: str, today: date) -> dict[str, date]:
@@ -138,6 +181,7 @@ def add_transactions(transactions: list[Transaction]):
     if len(transactions) > 1000:
         raise HTTPException(422, "Import up to 1,000 transactions at a time.")
     with connect() as db, db.cursor() as cursor:
+        check_categories(db, {row.category for row in transactions})
         cursor.executemany(
             """INSERT INTO transactions (id, date, description, amount, category, account, income, occurrence)
                VALUES (%(id)s, %(date)s, %(description)s, %(amount)s, %(category)s, %(account)s, %(income)s, %(occurrence)s)
@@ -153,6 +197,7 @@ def update_transaction(transaction_id: UUID, item: Transaction):
     if transaction_id != item.id:
         raise HTTPException(422, "Transaction IDs must match.")
     with connect() as db:
+        check_categories(db, {item.category})
         result = db.execute(
             """UPDATE transactions SET date = %(date)s, description = %(description)s,
                amount = %(amount)s, category = %(category)s, account = %(account)s,
@@ -180,7 +225,7 @@ def update_budgets(period: str, amounts: dict[str, StrictInt], month: str | None
                 raise ValueError
         except ValueError:
             raise HTTPException(422, "Invalid monthly limit.")
-    if period not in PERIODS or set(amounts) != set(CATEGORIES):
+    if period not in PERIODS:
         raise HTTPException(422, "Choose a valid period and category.")
     if any(not 0 <= amount <= 100000000 for amount in amounts.values()):
         raise HTTPException(422, "Enter budgets between zero and one million pesos.")
@@ -189,6 +234,8 @@ def update_budgets(period: str, amounts: dict[str, StrictInt], month: str | None
         "month": "UPDATE categories SET monthly_budget = %s WHERE name = %s",
     }
     with connect() as db, db.cursor() as cursor:
+        if set(amounts) != {r["name"] for r in db.execute("SELECT name FROM categories")}:
+            raise HTTPException(422, "Refresh category budgets.")
         if month is not None:
             settings = cursor.execute("SELECT value FROM ledger_settings WHERE id = 1 FOR UPDATE").fetchone()["value"]
             if limit:

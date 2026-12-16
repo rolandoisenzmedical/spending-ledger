@@ -3,14 +3,13 @@ import type { FormEvent, ReactNode } from "react";
 import { previewCsv } from "./csv";
 import type { Preview } from "./csv";
 import { transactionCsv } from "./transaction-csv";
-import { api, backup, fetchDashboard, localDashboard, readBackup, saveLocalDashboard } from "./data";
-import { accounts, readSettings, bounds, categoryNames, dateKey, inRange, money, parseAmount } from "./model";
+import { validCategory, api, backup, fetchDashboard, localDashboard, readBackup, saveLocalDashboard } from "./data";
+import { accounts, readSettings, bounds, paydayStatus, budgetAlerts, dateKey, inRange, money, parseAmount } from "./model";
 import type { Bill, Settings, Dashboard, Period, Transaction } from "./model";
 import { seed } from "./sample-data";
 import { SpendingChart } from "./SpendingChart";
 
-const actual = new Date();
-const thisMonth = dateKey(actual).slice(0, 7);
+
 const personal = new URLSearchParams(location.search).get("mode") === "personal";
 const percent = new Intl.NumberFormat("en-PH", { style: "percent", maximumFractionDigits: 1 });
 const dates = new Intl.DateTimeFormat("en-PH", { month: "short", day: "numeric" });
@@ -27,6 +26,19 @@ function Modal({ title, children, close }: { title: string; children: ReactNode;
 }
 
 export function App() {
+  const [actual, setActual] = useState(() => new Date());
+  const thisMonth = dateKey(actual).slice(0, 7);
+  useEffect(() => {
+    function refreshDate() {
+      const now = new Date();
+      if (dateKey(now) === dateKey(actual)) return;
+      setMonth(old => old === thisMonth ? dateKey(now).slice(0, 7) : old);
+      setActual(now);
+    }
+    const timer = window.setInterval(refreshDate, 30000);
+    window.addEventListener("focus", refreshDate);
+    return () => { clearInterval(timer); window.removeEventListener("focus", refreshDate); };
+  }, [actual]);
   const [period, setPeriod] = useState<Period>("month");
   const [month, setMonth] = useState(thisMonth);
   const [wallet, setWallet] = useState("");
@@ -36,7 +48,7 @@ export function App() {
   const [backend, setBackend] = useState<boolean | null>(null);
   const [data, setData] = useState<Dashboard>(empty);
   const [dbPeriod, setDbPeriod] = useState<Period | null>(null);
-  const [modal, setModal] = useState<"entry" | "bill" | "import" | "budget" | null>(null);
+  const [modal, setModal] = useState<"category" | "goal" | "transfer" | "payday" | "entry" | "bill" | "import" | "budget" | null>(null);
   const [editing, setEditing] = useState<Transaction | null>(null);
   const [filter, setFilter] = useState("");
   const [search, setSearch] = useState("");
@@ -84,7 +96,7 @@ export function App() {
       if (active) { setData(fresh); setDbPeriod(period); }
     }).catch((failure: Error) => { if (active) setError(failure.message); });
     return () => { active = false; };
-  }, [backend, period, month]);
+  }, [backend, period, month, actual]);
 
   function persist(next: Dashboard) {
     saveLocalDashboard(next, personal);
@@ -134,6 +146,7 @@ export function App() {
   }
 
   const range = bounds(period, today);
+  const categoryNames = data.categories.map(c => c.name);
   const settings = readSettings(data.settings);
   const scoped = data.transactions.filter((row) => !wallet || (row.account ?? "Unassigned") === wallet);
   const expenses = scoped.filter((row) => !row.income);
@@ -172,6 +185,60 @@ export function App() {
   const budget = period === "month" ? settings.limits[month] ?? target : target;
   const remaining = budget - allSpent;
   const ready = (backend === false && !storageError) || (backend && dbPeriod === period);
+
+  const [goalId, setGoalId] = useState("");
+  const goals = settings.goals ?? [];
+  const goal = goals.find(g => g.id === goalId);
+  const transfers = settings.transfers ?? [];
+  const wallets = accounts.filter(a => a !== "Unassigned");
+  const [alertsOn, setAlertsOn] = useState(false);
+  const notificationKey = "ledger-alerts-" + (backend ? "database" : personal ? "personal" : "demo");
+  const supported = typeof Notification !== "undefined" && window.isSecureContext;
+  useEffect(() => {
+    try { setAlertsOn(supported && Notification.permission === "granted" && localStorage.getItem(notificationKey) === "on"); }
+    catch { setAlertsOn(false); }
+  }, [notificationKey, supported]);
+
+  async function toggleAlerts() {
+    setError("");
+    try {
+      if (!alertsOn && await Notification.requestPermission() !== "granted") {
+        return setError("Allow notifications in browser settings to enable alerts. In-app alerts stay on.");
+      }
+      if (!alertsOn) new Notification("Spending Ledger", { body: "Budget alerts enabled for this browser." });
+      localStorage.setItem(notificationKey, alertsOn ? "off" : "on");
+      setAlertsOn(!alertsOn);
+    } catch { setError("Browser alerts unavailable here. In-app alerts stay on."); }
+  }
+
+  const cycle = settings.payday && paydayStatus(settings.payday, data.transactions, actual);
+  const alerts = [...(cycle && cycle.used >= cycle.limit ? [cycle] : []), ...budgetAlerts(data, "week", actual), ...budgetAlerts(data, "month", actual)];
+  const lastAlerts = useRef<Map<string, boolean> | null>(null);
+  const [popup, setPopup] = useState("");
+  useEffect(() => {
+    if (!ready) return;
+    const before = lastAlerts.current;
+    const next = new Map<string, boolean>();
+    const messages: string[] = [];
+    for (const a of alerts) {
+      const key = a.period + "/" + a.name;
+      next.set(key, a.over);
+      if (before && (!before.has(key) || (a.over && !before.get(key)))) {
+        messages.push(a.name + " · " + a.period + " · " + a.message + " (" + money(a.used) + " of " + money(a.limit) + ")");
+      }
+    }
+    lastAlerts.current = next;
+    setPopup(messages.join(" • "));
+    if (messages.length && alertsOn) {
+      try { new Notification("Spending Ledger · Budget alert", { body: messages.join("\\n") }); }
+      catch { setAlertsOn(false); setError("Browser notification failed. Check site permissions."); }
+    }
+  }, [data, ready, alertsOn, actual]);
+  useEffect(() => {
+    if (!popup) return;
+    const timer = window.setTimeout(() => setPopup(""), 9000);
+    return () => window.clearTimeout(timer);
+  }, [popup]);
 
   function saveSettings(next: Settings, message: string) {
     void mutate(async () => {
@@ -306,6 +373,7 @@ export function App() {
     </section>}
     {!modal && error && <p className="error" role="alert">{error} {backend && <button onClick={() => void mutate(async () => {}, "Dashboard refreshed.")}>Retry</button>}</p>}
     <div className="notice" role="status">{notice}</div>
+    {popup && <div role="alert" className="budget-popup">{popup}<button onClick={() => setPopup("")}>Dismiss</button></div>}
     {ready ? <>
       <section className="metrics" aria-label="Spending totals">
         <div><span>Net spending</span><strong>{money(spent)}</strong><small>Expenses minus refunds</small></div>
@@ -321,6 +389,15 @@ export function App() {
         <div className="comparison">
         <div><span>Change vs. last {period} </span><strong className={change > 0 ? "worse" : ""}>{change > 0 ? "+" : ""}{money(change)}</strong><small> Through the same day</small></div></div>
       </section>
+      <section className="finance-panel">
+        <div className="section-head"><div><h2>Budget alerts</h2><p>At 100% · Current periods · All accounts</p></div>
+          {supported ? <button onClick={toggleAlerts}>{alertsOn ? "Disable" : "Enable"} browser alerts</button> : <small>In-app alerts only</small>}
+        </div>
+        {alerts.length === 0 && <p>All current budgets are below their limits.</p>}
+        {alerts.map(a => <div className="limit-row" key={a.period + a.name}>
+          <b>{a.name} · This {a.period}</b><span>{money(a.used)} of {money(a.limit)}</span><strong>{a.message}</strong>
+        </div>)}
+      </section>
       <div className="dashboard-grid">
         <section className="trend">
           <div className="section-head"><div><h2>Spending trend</h2><p>Running total through the period</p></div></div>
@@ -328,7 +405,7 @@ export function App() {
           <div className="legend"><span>Current {period}</span><span>Previous {period}</span></div>
         </section>
         <section className="budgets">
-          <div className="section-head"><h2>Category budgets</h2></div>
+          <div className="section-head"><h2>Category budgets</h2><button disabled={busy} onClick={() => open("category")}>Add category</button></div>
           {categories.map((category) => <button className="category" key={category.name}
             aria-pressed={filter === category.name && from === dateKey(range.start) && to === dateKey(today)}
             onClick={() => filterBudget(category.name)}>
@@ -353,7 +430,7 @@ export function App() {
               {grossByCategory.map((category, index) => {
                 const share = category.amount / gross * 100;
                 const offset = grossByCategory.slice(0, index).reduce((sum, item) => sum + item.amount, 0) / gross * 100;
-                return <circle key={category.name} className={"spending-color-" + index}
+                return <circle key={category.name} className={"spending-color-" + (index % 12)}
                   cx="60" cy="60" r="48" pathLength="100" fill="none" strokeWidth="20"
                   strokeDasharray={share + " " + (100 - share)} strokeDashoffset={-offset} />;
               })}
@@ -363,7 +440,7 @@ export function App() {
           </div>
           <ul className="spending-breakdown-legend">
             {grossByCategory.map((category, index) => <li key={category.name}>
-              <span className={"spending-key spending-color-" + index} aria-hidden="true" />
+              <span className={"spending-key spending-color-" + (index % 12)} aria-hidden="true" />
               <span>{category.name}</span>
               <strong>{money(category.amount)}</strong>
               <span>{percent.format(category.amount / gross)}</span>
@@ -390,6 +467,41 @@ export function App() {
           </div>;
         })}
       </section>}
+      <section className="finance-panel">
+        <div className="section-head"><h2>Payday budget</h2><button disabled={busy} onClick={() => open("payday")}>{cycle ? "Edit plan" : "Set paydays"}</button></div>
+        {cycle ? <>
+          <p>{dates.format(cycle.start)} – {dates.format(cycle.end)} · All accounts</p>
+          <strong>{cycle.message}</strong> · {money(cycle.used)} of {money(cycle.limit)}
+          <progress aria-label="Payday spending" max={cycle.limit} value={Math.max(0, cycle.used)} />
+          <small>Resets each payday. No rollover.</small>
+        </> : <p>Choose two days each month for a fresh spending limit.</p>}
+      </section>
+      <section className="finance-panel">
+        <div className="section-head"><h2>Savings goals</h2>
+          <button disabled={busy} onClick={() => { setGoalId(""); open("goal"); }}>Add goal</button></div>
+        <p>Track savings manually without changing your spending or account totals.</p>
+        {goals.map(g => <div key={g.id}>
+          <div className="plan-row"><b>{g.name}</b><span>{money(g.saved)} of {money(g.target)} · {g.saved >= g.target ? "Goal reached" : money(g.target - g.saved) + " to go"}</span>
+            <button disabled={busy} onClick={() => { setGoalId(g.id); open("goal"); }}>Update</button></div>
+          <progress aria-label={g.name} max={g.target} value={g.saved} />
+        </div>)}
+      </section>
+      <section className="finance-panel">
+        <div className="section-head"><h2>Wallet activity</h2><button disabled={busy} onClick={() => open("transfer")}>Record transfer</button></div>
+        <p>Net change for the selected {period}, including transfers. Opening balances excluded.</p>
+        <div className="plan-row">{wallets.map(w => {
+          const change = data.transactions.reduce((n,r) => r.account === w && inRange(r.date, range.start, today)
+            ? n + (r.income ? r.amount : -r.amount) : n, 0);
+          const moved = transfers.reduce((n,t) => !inRange(t.date, range.start, today) ? n :
+            n + (t.to === w ? t.amount : t.from === w ? -t.amount : 0), 0);
+          return <span key={w}>{w} <b>{money(change + moved)}</b></span>;
+        })}</div>
+        {!!transfers.length && <details><summary>All transfers ({transfers.length})</summary>
+          {[...transfers].reverse().sort((a,b) => b.date.localeCompare(a.date)).map(t => <div key={t.id} className="plan-row">
+            <span>{t.date} · {t.from} → {t.to}</span><b>{money(t.amount)}</b>
+            <button disabled={busy} onClick={() => confirm("Remove this transfer?") && saveSettings({ ...settings, transfers: transfers.filter(r => r.id !== t.id) }, "Transfer removed.")}>Remove</button>
+          </div>)}</details>}
+      </section>
       <section className="transactions">
         <div className="section-head">
           <div><h2>Transactions</h2>
@@ -440,8 +552,70 @@ export function App() {
         </nav>}
       </section>
     </> : !storageError && <p role="status">Loading spending data…</p>}
-    {modal && <Modal title={modal === "bill" ? "Add monthly bill" : modal === "entry" ? editing ? "Edit transaction" : "Add transaction" : modal === "budget" ? "Edit " + period + "ly budgets" : "Import transactions"} close={close}>
+    {modal && <Modal title={modal === "category" ? "Add category" : modal === "goal" ? "Savings goal" : modal === "transfer" ? "Transfer funds" : modal === "payday" ? "Payday budget" : modal === "bill" ? "Add monthly bill" : modal === "entry" ? editing ? "Edit transaction" : "Add transaction" : modal === "budget" ? "Edit " + period + "ly budgets" : "Import transactions"} close={close}>
       {error && <p className="error" role="alert">{error}</p>}
+      {modal === "category" && <form onSubmit={event => {
+        event.preventDefault();
+        const fields = new FormData(event.currentTarget);
+        const name = String(fields.get("name")).trim();
+        if (!validCategory(name) || categoryNames.some(n => n.toLowerCase() === name.toLowerCase()))
+          return setError("Choose a unique category starting with a letter or number. Avoid commas and special characters.");
+        const category = { name, weekly_budget: Math.round(Number(fields.get("week")) * 100),
+          monthly_budget: Math.round(Number(fields.get("month")) * 100), spent: 0, prior: 0 };
+        void mutate(async () => {
+          if (backend) await api("categories", "POST", category);
+          else persist({ ...data, categories: [...data.categories, category] });
+        }, name + " added.");
+      }}>
+        <label>Category name<input required name="name" maxLength={32} placeholder="Load" /></label>
+        <label>Weekly limit (PHP)<input type="number" name="week" required min="0" max="1000000" step=".01" placeholder="250" /></label>
+        <label>Monthly limit (PHP)<input type="number" name="month" required min="0" max="1000000" step=".01" placeholder="1000" /></label>
+        <p>Zero means any spending triggers an alert. New limits increase the overall category total.</p>
+        <button disabled={busy} className="primary">Save category</button>
+      </form>}
+      {modal === "payday" && <form onSubmit={event => {
+        event.preventDefault();
+        const fields = new FormData(event.currentTarget);
+        const first = Number(fields.get("first")), second = Number(fields.get("second"));
+        if (first >= second) return setError("Choose a second payday after the first.");
+        saveSettings({ ...settings, payday: { first, second, amount: Math.round(Number(fields.get("amount")) * 100) } }, "Paydays saved.");
+      }}>
+        <label>First day of month to reset<input name="first" required type="number" min="1" max="30" defaultValue={settings.payday?.first ?? 15} /></label>
+        <label>Second day<input name="second" required type="number" min="2" max="31" defaultValue={settings.payday?.second ?? 31} /></label>
+        <label>Limit per payday (PHP)<input name="amount" type="number" required min=".01" max="1000000" step=".01" defaultValue={settings.payday ? settings.payday.amount / 100 : 5000} /></label>
+        <p>Missing dates shift to month end. Overlapping dates reset once. Unused money and overspending do not carry forward.</p>
+        <button disabled={busy} className="primary">Save plan</button>
+        {cycle && <button disabled={busy} type="button" onClick={() => confirm("Remove payday plan?") && saveSettings({ ...settings, payday: undefined }, "Plan removed.")}>Remove plan</button>}
+      </form>}
+      {modal === "goal" && <form onSubmit={event => {
+        event.preventDefault();
+        const f = new FormData(event.currentTarget);
+        const next = { id: goal?.id ?? crypto.randomUUID(), name: String(f.get("name")).trim(),
+          target: Math.round(Number(f.get("target")) * 100), saved: Math.round(Number(f.get("saved")) * 100) };
+        if (!next.name) return setError("Enter a goal name.");
+        saveSettings({ ...settings, goals: [...goals.filter(g => g.id !== next.id), next] }, "Goal saved.");
+      }}>
+        <label>Goal name<input required name="name" maxLength={40} defaultValue={goal?.name} placeholder="Emergency fund" /></label>
+        <label>Target (PHP)<input required type="number" min=".01" max="1000000" step=".01" name="target" defaultValue={goal && goal.target / 100} /></label>
+        <label>Total saved (PHP)<input required type="number" min="0" max="1000000" step=".01" name="saved" defaultValue={(goal?.saved ?? 0) / 100} /></label>
+        <button disabled={busy} className="primary">Save goal</button>
+        {goal && <button disabled={busy} type="button" onClick={() => confirm("Remove this goal?") && saveSettings({ ...settings, goals: goals.filter(g => g.id !== goal.id) }, "Goal removed.")}>Remove goal</button>}
+      </form>}
+      {modal === "transfer" && <form onSubmit={event => {
+        event.preventDefault();
+        const f = new FormData(event.currentTarget);
+        const from = String(f.get("from")), to = String(f.get("to"));
+        if (from === to) return setError("Choose different wallets.");
+        const t = { id: crypto.randomUUID(), from, to, date: String(f.get("date")), amount: Math.round(Number(f.get("amount")) * 100) };
+        saveSettings({ ...settings, transfers: [...transfers, t] }, "Transfer recorded.");
+      }}>
+        <p>Record a transfer you already made. This does not move real money or count as spending.</p>
+        <label>Date<input required name="date" type="date" min="1900-01-01" max={dateKey(actual)} defaultValue={dateKey(today)} /></label>
+        <label>From<select name="from">{wallets.map(w => <option key={w}>{w}</option>)}</select></label>
+        <label>To<select name="to" defaultValue="GCash">{wallets.map(w => <option key={w}>{w}</option>)}</select></label>
+        <label>Amount (PHP)<input required type="number" name="amount" min=".01" step=".01" max="1000000" /></label>
+        <button disabled={busy} className="primary">Record transfer</button>
+      </form>}
       {modal === "bill" && <form onSubmit={addBill}>
         <label>Bill name<input name="description" required maxLength={120} /></label>
         <label>Amount (PHP)<input type="number" name="amount" required min=".01" max="1000000" step=".01" /></label>
@@ -509,7 +683,7 @@ export function App() {
           if (!file) return;
           try {
             if (file.size > 1024 * 1024) throw new Error("Choose a CSV under 1 MB.");
-            setPreview(previewCsv(await file.text(), data.transactions));
+            setPreview(previewCsv(await file.text(), data.transactions, categoryNames));
           } catch (failure) { setError((failure as Error).message); }
         }} /></label>
         {preview.length > 0 && <>

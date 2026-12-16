@@ -728,3 +728,26 @@ input:not([type=checkbox]),select {
 
 .toolbar { flex-wrap: wrap; }
 .ledger-selectors label { min-width: 0; }
+
+.spending-color-5 { --segment: #027395; }
+.spending-color-6 { --segment: #9b3636; }
+.spending-color-7 { --segment: #547120; }
+.spending-color-8 { --segment: #4d6096; }
+.spending-color-9 { --segment: #974588; }
+.spending-color-10 { --segment: #665943; }
+.spending-color-11 { --segment: #18664b; }
+
+.plan-row,.limit-row,.budget-popup {
+  display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between;
+  gap:.75rem; padding:.85rem 0; overflow-wrap:anywhere;
+}
+.limit-row,.budget-popup {
+  background:#fff2e8; color:#862b0a; border-left:4px solid #bc4316;
+  padding:.85rem 1rem; margin:.6rem 0; border-radius:8px;
+}
+.budget-popup {
+  position:fixed; z-index:50; bottom:1rem; right:1rem; width:min(28rem,calc(100% - 2rem));
+  max-height:45vh; overflow:auto; box-shadow:0 6px 28px #16284930;
+}
+.finance-panel summary { cursor:pointer; padding:.75rem 0; font-weight:600; }
+.finance-panel .section-head,.budgets .section-head { flex-wrap:wrap; gap:.6rem; }

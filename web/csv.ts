@@ -57,7 +57,7 @@ function rowError(date: string, description: string, amount: number) {
   return "";
 }
 
-export function previewCsv(source: string, existing: Transaction[]): Preview[] {
+export function previewCsv(source: string, existing: Transaction[], available = categoryNames): Preview[] {
   const [header, ...rows] = csvRows(source);
   const names = header?.fields.map((field) => field.toLowerCase()) ?? [];
   if (new Set(names).size !== names.length || !["date", "description", "amount"].every((name) => names.includes(name))) {
@@ -71,7 +71,7 @@ export function previewCsv(source: string, existing: Transaction[]): Preview[] {
     const description = read("description");
     const amount = parseAmount(read("amount"));
     const rawCategory = read("category");
-    const category = categoryNames.find((name) => name.toLowerCase() === rawCategory.toLowerCase()) ?? "Other";
+    const category = available.find((name) => name.toLowerCase() === rawCategory.toLowerCase()) ?? "Other";
     const invalid = fields.length !== names.length
       ? "Column count does not match the header."
       : rowError(date, description, amount);
