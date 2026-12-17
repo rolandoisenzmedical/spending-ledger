@@ -6,6 +6,21 @@ hand or import them from a CSV. Compare weekly and monthly spending, set
 category budgets, and search or filter transaction history. Export matching
 transactions to CSV for spreadsheet analysis.
 
+## Customize the dashboard
+
+On Overview, open **Customize dashboard** to hide or reorder sections.
+Use each section heading to collapse it. Under **Category icons and colors**,
+choose an icon and a palette color for each category. On phones, use the
+bottom navigation and tap **＋** for Quick Add.
+
+**Hide amounts** masks currency on the dashboard, transaction list, planning
+and reports, including new budget alerts. Charts still show proportions.
+Forms can show values while editing. Exports and backups retain the original
+numbers. This is a display preference, not a lock.
+
+Layout, category appearance and privacy are saved in this browser separately
+for the sample, personal and database ledgers. They stay outside JSON backups.
+
 ## Everyday shortcuts
 
 - **Quick Add** records an expense for today, even when reviewing a past month. Choose an account and category. A blank description uses the category name.

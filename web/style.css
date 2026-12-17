@@ -877,3 +877,55 @@ input:not([type=checkbox]),select {
   .entry-fields { grid-template-columns: minmax(0,1fr); }
   .row-actions button { display: block; }
 }
+
+/* Overview preferences and compact navigation */
+.customize, .skeleton div {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 1rem;
+}
+.customize summary { cursor: pointer; font-weight: 650; color: var(--blue); }
+.customize details { margin: 1rem 0; }
+.display-row {
+  display: flex;
+  align-items: center;
+  gap: .45rem;
+  padding: .6rem 0;
+  border-bottom: 1px solid var(--line);
+}
+.display-row > :first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.display-row label { display: flex; align-items: center; gap: .5rem; }
+.display-row input { width: 1.1rem; height: 1.1rem; }
+.display-row select { width: auto; max-width: 34%; padding: .45rem; }
+.category-icon { margin-right: .4rem; padding-left: .35rem; border-left: 4px solid var(--segment); }
+.widget { margin: 1.25rem 0; }
+.widget .fold { color: var(--blue); background: transparent; border: 0; padding: .5rem .25rem; }
+.widget .fold:hover { text-decoration: underline; }
+.widget > section { margin-top: .35rem; }
+.skeleton div { height: 7rem; margin-top: 1rem; background: linear-gradient(110deg,var(--surface),var(--pale),var(--surface)); background-size: 200% 100%; }
+.mobile-add { display: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .skeleton div { animation: shimmer 1.4s linear infinite; }
+  .widget > section, .transactions, .dashboard-grid, .finance-panel, .customize[open] { animation: arrive .18s ease-out; }
+  button { transition: background-color .15s, color .15s; }
+  @keyframes shimmer { to { background-position: -200% 0; } }
+  @keyframes arrive { from { opacity: .6; transform: translateY(4px); } }
+}
+@media (max-width: 720px) {
+  .shell { padding-bottom: calc(9rem + env(safe-area-inset-bottom)); }
+  html { scroll-padding-bottom: 9rem; }
+  .shell .view-switch {
+    position: fixed; z-index: 8; inset: auto 0 0; margin: 0;
+    display: grid; grid-template-columns: 1fr 1.28fr 1fr .9fr; gap: 0;
+    background: var(--surface); border-top: 1px solid var(--line);
+    padding: .35rem .15rem calc(.35rem + env(safe-area-inset-bottom));
+    box-shadow: 0 -4px 24px #101b3514;
+  }
+  .shell .view-switch button { min-width: 0; padding: .35rem 0; min-height: 46px; font-size: clamp(.64rem,3vw,.88rem); border: none; }
+  .shell .view-switch .mobile-add {
+    display: block; position: absolute; bottom: calc(100% + .7rem); right: 1rem;
+    border-radius: 50%; background: #1655db; color: white;
+    width: 52px; height: 52px; font-size: 1.6rem; box-shadow: 0 5px 16px #10266340;
+  }
+}

@@ -8,6 +8,10 @@ The Pages app has a sample mode and a personal mode with separate browser
 storage. Use a JSON backup to move personal records and budgets between
 browsers or recover after clearing site data.
 
+Display preferences live in web/Dashboard.tsx under ledger-display-v1- keys.
+Check all four views with amounts hidden and verify Quick Add on mobile
+when changing the navigation.
+
 ## Start here
 
 - [README.md](README.md) gives the launch commands for both modes.

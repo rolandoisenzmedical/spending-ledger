@@ -7,9 +7,10 @@ import { previewCsv } from "./csv";
 import type { Preview } from "./csv";
 import { transactionCsv } from "./transaction-csv";
 import { validCategory, api, backup, fetchDashboard, localDashboard, readBackup, saveLocalDashboard } from "./data";
-import { accounts, readSettings, bounds, paydayStatus, budgetAlerts, dateKey, inRange, money, parseAmount } from "./model";
+import { accounts, readSettings, bounds, paydayStatus, budgetAlerts, dateKey, inRange, money as pesos, parseAmount } from "./model";
 import type { Bill, Settings, Dashboard, Period, Transaction } from "./model";
 import { seed } from "./sample-data";
+import { Dashboard as Overview, useDashboard } from "./Dashboard";
 import { ThemeSwitch } from "./ThemeSwitch";
 import { SpendingChart } from "./SpendingChart";
 
@@ -232,6 +233,12 @@ export function App() {
   const transfers = settings.transfers ?? [];
   const wallets = accounts.filter(a => a !== "Unassigned");
   const [alertsOn, setAlertsOn] = useState(false);
+  const display = useDashboard(backend ? "database" : personal ? "personal" : "demo", categoryNames);
+  const masked = display.settings.private;
+  const money = (value: number) => masked ? "••••" : pesos(value);
+  const redact = (value: string) => masked ? value.replace(/-?₱\s*[\d,.]+/g, "••••") : value;
+  const activity = scoped.filter(row => inRange(row.date, range.start, today))
+    .sort((a,b) => b.date.localeCompare(a.date)).slice(0,5);
   const notificationKey = "ledger-alerts-" + (backend ? "database" : personal ? "personal" : "demo");
   const supported = typeof Notification !== "undefined" && window.isSecureContext;
   useEffect(() => {
@@ -271,7 +278,7 @@ export function App() {
     const summary = messages.length > 1 ? `${messages.length} budgets reached their limits. See Budget alerts in Overview.` : messages[0] || "";
     setPopup(summary);
     if (messages.length && alertsOn) {
-      try { new Notification("Spending Ledger · Budget alert", { body: summary }); }
+      try { new Notification("Spending Ledger · Budget alert", { body: redact(summary) }); }
       catch { setAlertsOn(false); setError("Browser notification failed. Check site permissions."); }
     }
   }, [data, ready, alertsOn, actual]);
@@ -363,6 +370,37 @@ export function App() {
   const choosePeriod = (value: Period) => { setError(""); setPeriod(value); if (value === "week") { setMonth(thisMonth); setFrom(""); setTo(""); setPage(1); } };
   const close = () => { if (!busy) open(null); };
 
+  const breakdown = <section className="spending-breakdown" aria-labelledby="spending-breakdown-title">
+        <div className="section-head"><div>
+          <h2 id="spending-breakdown-title">Spending by category</h2>
+          <p>Expenses before refunds · {wallet || "All accounts"}</p>
+        </div></div>
+        {gross > 0 ? <div className="spending-breakdown-body">
+          <div className="spending-donut">
+            <svg viewBox="0 0 120 120" aria-hidden="true">
+              <g transform="rotate(-90 60 60)">
+              {grossByCategory.map((category, index) => {
+                const share = category.amount / gross * 100;
+                const offset = grossByCategory.slice(0, index).reduce((sum, item) => sum + item.amount, 0) / gross * 100;
+                return <circle key={category.name} className={display.color(category.name)}
+                  cx="60" cy="60" r="48" pathLength="100" fill="none" strokeWidth="20"
+                  strokeDasharray={share + " " + (100 - share)} strokeDashoffset={-offset} />;
+              })}
+              </g>
+            </svg>
+            <div><strong>{money(gross)}</strong><small>Total expenses</small></div>
+          </div>
+          <ul className="spending-breakdown-legend">
+            {grossByCategory.map(category => <li key={category.name}>
+              <span className={"spending-key " + display.color(category.name)} aria-hidden="true" />
+              <span>{display.badge(category.name)}{category.name}</span>
+              <strong>{money(category.amount)}</strong>
+              <span>{percent.format(category.amount / gross)}</span>
+            </li>)}
+          </ul>
+        </div> : <p className="empty">Add an expense in this period to see the category breakdown.</p>}
+      </section>;
+
   return <main className="shell">
     <header className="mast">
       <div className="brand"><span className="brand-icon" aria-hidden="true">₱</span><span>Spending Ledger</span></div>
@@ -370,8 +408,12 @@ export function App() {
         <span>{backend === null ? "Connecting" : backend ? "Local database" : personal ? "Personal · browser storage" : "Demo · sample data"}</span>
         {backend === false && <a href={personal ? "?" : "?mode=personal"}>{personal ? "Sample demo" : "Open personal ledger"}</a>}
         <ThemeSwitch />
+        <button disabled={!ready} aria-pressed={masked} onClick={() => display.update({ private: !masked })}>
+          {masked ? "Show amounts" : "Hide amounts"}
+        </button>
       </div>
     </header>
+    {display.failed && <p role="status">Display preferences could not be saved in this browser.</p>}
     <div className="page-head">
       <div><h1>{view === "Overview" ? "Spending overview" : view}</h1><p>{view === "Transactions"
         ? invalidDates ? "Invalid date range" : from && to ? `${from} – ${to}` : from ? `From ${from}` : to ? `Through ${to}` : "All transaction dates"
@@ -419,22 +461,24 @@ export function App() {
       </div>
     </section>}
     {!modal && error && <p className="error" role="alert">{error} {backend && <button onClick={() => void mutate(async () => {}, "Dashboard refreshed.")}>Retry</button>}</p>}
-    <div className="notice" role="status">{notice}</div>
+    <div className="notice" role="status">{redact(notice)}</div>
     {lastDeleted && <div className="undo-row" role="status">
       <span>Deleted {lastDeleted.description} · {money(lastDeleted.amount)}</span>
       <button disabled={busy || !ready} onClick={() => undoDelete(lastDeleted)}>Undo</button>
       <button disabled={busy} onClick={() => setDeleted(stack => stack.slice(0, -1))}>Dismiss</button>
     </div>}
-    {popup && <div role="alert" className="budget-popup">{popup}<button onClick={() => setPopup("")}>Dismiss</button></div>}
+    {popup && <div role="alert" className="budget-popup">{redact(popup)}<button onClick={() => setPopup("")}>Dismiss</button></div>}
     {ready ? <>
-      <nav className="view-switch" aria-label="Ledger sections">{["Overview", "Transactions", "Planning", "Reports"].map(name => <button key={name} aria-pressed={view === name} onClick={() => setView(name)}>{name}</button>)}</nav>
-      {view === "Overview" && <>
-      <section className="metrics" aria-label="Spending totals">
+      <nav className="view-switch" aria-label="Ledger sections">{["Overview", "Transactions", "Planning", "Reports"].map(name => <button key={name} aria-pressed={view === name} onClick={() => { setView(name); window.scrollTo(0,0); }}>{name}</button>)}
+        <button className="primary mobile-add" aria-label="Quick Add" disabled={busy} onClick={() => open("quick")}>＋</button>
+      </nav>
+      {view === "Overview" && <Overview display={display} names={categoryNames} panels={{
+        Totals: <section className="metrics" aria-label="Spending totals">
         <div><span>Net spending</span><strong>{money(spent)}</strong><small>Expenses minus refunds</small></div>
         <div><span>Income</span><strong>{money(income)}</strong><small>{wallet || "All accounts"}</small></div>
         <div><span>Cash flow</span><strong className={income >= spent ? "positive" : "worse"}>{money(income - spent)}</strong><small>Income minus net spending</small></div>
-      </section>
-      <section className="finance-panel">
+      </section>,
+        Budget: <section className="finance-panel">
         <div className="section-head"><div><h2 className={remaining < 0 ? "worse" : ""}>{money(Math.abs(remaining))} {remaining < 0 ? "over budget" : "left"}</h2>
           <p>All accounts · {money(allSpent)} of {money(budget)} for the selected {period}</p></div>
           <button disabled={busy} onClick={() => open("budget")}>Edit budgets</button>
@@ -442,23 +486,32 @@ export function App() {
         <progress className={remaining < 0 ? "over" : ""} aria-label="Overall budget used" aria-valuetext={`${money(allSpent)} of ${money(budget)}`} max={Math.max(1, budget)} value={Math.max(0, allSpent)} />
         <div className="comparison">
         <div><span>Change vs. last {period} </span><strong className={change > 0 ? "worse" : ""}>{change > 0 ? "+" : ""}{money(change)}</strong><small> Through the same day</small></div></div>
-      </section>
-      <section className="finance-panel">
+      </section>,
+        Alerts: <section className="finance-panel">
         <div className="section-head"><div><h2>Budget alerts</h2><p>At 100% · Current periods · All accounts</p></div>
           {supported ? <button onClick={toggleAlerts}>{alertsOn ? "Disable" : "Enable"} browser alerts</button> : <small>In-app alerts only</small>}
         </div>
         {alerts.length === 0 && <p>All current budgets are below their limits.</p>}
         {alerts.length > 0 && <details><summary>View {alerts.length} active budget {alerts.length === 1 ? "alert" : "alerts"}</summary>
         {alerts.map(a => <div className="limit-row" key={a.period + a.name}>
-          <b>{a.name} · This {a.period}</b><span>{money(a.used)} of {money(a.limit)}</span><strong>{a.message}</strong>
+          <b>{a.name} · This {a.period}</b><span>{money(a.used)} of {money(a.limit)}</span><strong>{redact(a.message)}</strong>
         </div>)}
         </details>}
-      </section>
-      </>}
+      </section>,
+        Categories: breakdown,
+        "Recent activity": <section className="finance-panel">
+          {activity.length === 0 && <p>No transactions in this period.</p>}
+          {activity.map(row => <div className="display-row" key={row.id}>
+            <span>{!row.income && display.badge(row.category)}{row.description}<small className="account-note">{row.date} · {row.account ?? "Unassigned"}</small></span>
+            <strong>{row.income && "+"}{money(row.amount)}</strong>
+          </div>)}
+          <button onClick={() => { setView("Transactions"); window.scrollTo(0,0); }}>View transactions</button>
+        </section>
+      }} />}
       {view === "Reports" && <><div className="dashboard-grid">
         <section className="trend">
           <div className="section-head"><div><h2>Spending trend</h2><p>Running total through the period</p></div></div>
-          <SpendingChart rows={current} prior={previous} period={period} today={today} />
+          <SpendingChart masked={masked} rows={current} prior={previous} period={period} today={today} />
           <div className="legend"><span>Current {period}</span><span>Previous {period}</span></div>
         </section>
         <section className="budgets">
@@ -466,7 +519,7 @@ export function App() {
           {categories.map((category) => <button className="category" key={category.name}
             aria-pressed={filter === category.name && from === dateKey(range.start) && to === dateKey(today)}
             onClick={() => filterBudget(category.name)}>
-            <span><b>{category.name}</b><span>{money(category.spent)} <small>/ {money(category.target)}</small></span></span>
+            <span><b>{display.badge(category.name)}{category.name}</b><span>{money(category.spent)} <small>/ {money(category.target)}</small></span></span>
             <progress className={category.spent > category.target ? "over" : ""}
               max={Math.max(1, category.target)} value={Math.max(0, category.spent)}
               aria-label={category.name + " budget used"} aria-valuetext={`${money(category.spent)} of ${money(category.target)}`} />
@@ -475,36 +528,7 @@ export function App() {
             <p className="insight"><b>{biggestIncrease.name}</b> had the largest increase, up {money(biggestIncrease.spent - biggestIncrease.prior)} from last {period}.</p>}
         </section>
       </div>
-      <section className="spending-breakdown" aria-labelledby="spending-breakdown-title">
-        <div className="section-head"><div>
-          <h2 id="spending-breakdown-title">Spending by category</h2>
-          <p>Expenses before refunds · {wallet || "All accounts"}</p>
-        </div></div>
-        {gross > 0 ? <div className="spending-breakdown-body">
-          <div className="spending-donut">
-            <svg viewBox="0 0 120 120" aria-hidden="true">
-              <g transform="rotate(-90 60 60)">
-              {grossByCategory.map((category, index) => {
-                const share = category.amount / gross * 100;
-                const offset = grossByCategory.slice(0, index).reduce((sum, item) => sum + item.amount, 0) / gross * 100;
-                return <circle key={category.name} className={"spending-color-" + (index % 12)}
-                  cx="60" cy="60" r="48" pathLength="100" fill="none" strokeWidth="20"
-                  strokeDasharray={share + " " + (100 - share)} strokeDashoffset={-offset} />;
-              })}
-              </g>
-            </svg>
-            <div><strong>{money(gross)}</strong><small>Total expenses</small></div>
-          </div>
-          <ul className="spending-breakdown-legend">
-            {grossByCategory.map((category, index) => <li key={category.name}>
-              <span className={"spending-key spending-color-" + (index % 12)} aria-hidden="true" />
-              <span>{category.name}</span>
-              <strong>{money(category.amount)}</strong>
-              <span>{percent.format(category.amount / gross)}</span>
-            </li>)}
-          </ul>
-        </div> : <p className="empty">Add an expense in this period to see the category breakdown.</p>}
-      </section>
+      {breakdown}
       </>}
       {view === "Planning" && <>
       {period === "month" && <section className="finance-panel">
@@ -530,7 +554,7 @@ export function App() {
         <div className="section-head"><h2>Payday budget</h2><button disabled={busy} onClick={() => open("payday")}>{cycle ? "Edit plan" : "Set paydays"}</button></div>
         {cycle ? <>
           <p>{dates.format(cycle.start)} – {dates.format(cycle.end)} · All accounts</p>
-          <strong>{cycle.message}</strong> · {money(cycle.used)} of {money(cycle.limit)}
+          <strong>{redact(cycle.message)}</strong> · {money(cycle.used)} of {money(cycle.limit)}
           <progress className={cycle.used > cycle.limit ? "over" : ""} aria-label="Payday spending" aria-valuetext={`${money(cycle.used)} of ${money(cycle.limit)}`} max={cycle.limit} value={Math.max(0, cycle.used)} />
           <small>Resets each payday. No rollover.</small>
         </> : <p>Choose two days each month for a fresh spending limit.</p>}
@@ -599,7 +623,7 @@ export function App() {
         {visible.length ? <div className="table-wrap"><table>
           <thead><tr><th>Date</th><th>Description</th><th>Category</th><th className="numeric">Amount</th><th><span className="sr-only">Actions</span></th></tr></thead>
           <tbody>{visible.map((item) => <tr key={item.id}><td>{item.date}</td><td>{item.description}<small className="account-note">{item.account ?? "Unassigned"} · {item.income ? "Income" : item.amount < 0 ? "Refund" : "Expense"}</small></td>
-            <td><span className="tag">{item.income ? "Income" : item.category}</span></td>
+            <td><span className="tag">{!item.income && display.badge(item.category)}{item.income ? "Income" : item.category}</span></td>
             <td className={"numeric " + (item.income || item.amount < 0 ? "refund" : "")}>{item.income ? "+" : ""}{money(item.amount)}</td>
             <td className="row-actions">
               <button className="quiet" aria-label={"Edit " + item.description} onClick={() => open("entry", item)}>Edit</button>
@@ -617,7 +641,7 @@ export function App() {
           </div>
         </nav>}
       </section>}
-    </> : !storageError && <p role="status">Loading spending data…</p>}
+    </> : !storageError && <div role="status" className="skeleton">Loading spending data…<div /><div /><div /></div>}
     {modal && <Modal title={modal === "category" ? "Add category" : modal === "goal" ? "Savings goal" : modal === "transfer" ? "Transfer funds" : modal === "payday" ? "Payday budget" : modal === "bill" ? "Add monthly bill" : modal === "quick" ? "Quick Add" : modal === "entry" ? copy ? "New from transaction" : editing ? "Edit transaction" : "Add transaction" : modal === "budget" ? "Edit " + period + "ly budgets" : "Import transactions"} close={close}>
       {error && <p className="error" role="alert">{error}</p>}
       {modal === "category" && <form onSubmit={event => {
